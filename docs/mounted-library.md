@@ -85,9 +85,11 @@ gzipping the actual ADF or HDF image. A standalone `.adz` or `.hdz` can also
 be a gzipped ZIP containing one matching `.adf` or `.hdf`, respectively.
 The browser does not unpack archives recursively.
 
-**ADZ, HDZ and CHD need no padding.** Complete ADF tracks or HDF sectors may
-be followed by a partial track or sector. The server leaves the original
-files untouched and sends their bytes unchanged.
+**No padding needed:** Compressed ADZ/HDZ and CHD file lengths never require
+alignment. Raw ADFs allow up to 511 trailing bytes after a complete image.
+Extended ADFs use their track table. The HDF reader ignores a partial final
+sector. The server leaves the original files untouched and sends their bytes
+unchanged.
 
 **If converting:** Update each affected M3U line to the exact `.adz` path and
 case. Keep ZIP backups outside scanned roots. For CD32, use `chdman createcd`
