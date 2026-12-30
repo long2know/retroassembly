@@ -6,9 +6,9 @@ import { HTTPException } from 'hono/http-exception'
 import { DateTime } from 'luxon'
 import { z } from 'zod'
 import {
+  mountedAmigaMaxDiscs,
   mountedMatchIntents,
   mountedPlaylistFormats,
-  mountedPlaylistMaxDiscs,
   mountedRevisionPattern,
 } from '#@/constants/mounted-library.ts'
 import { isPlatformName, type PlatformName } from '#@/constants/platform.ts'
@@ -203,7 +203,7 @@ export const roms = new Hono()
           .string()
           .regex(/^[1-9]\d?$/u)
           .transform(Number)
-          .pipe(z.number().max(mountedPlaylistMaxDiscs)),
+          .pipe(z.number().max(mountedAmigaMaxDiscs)),
         id: z.string(),
       }),
     ),
@@ -217,12 +217,20 @@ export const roms = new Hono()
       if (!format || !rom.mountedSource?.playlist || !library) {
         throw new HTTPException(404, { message: 'Mounted playlist not found' })
       }
+      if (disc > format.maxDiscs) {
+        throw new HTTPException(400, { message: 'Disc number exceeds the platform limit' })
+      }
       const file = await library.readPlaylistDisc({ id, index: disc, revision }, c.req.raw.signal)
       const head = c.req.method === 'HEAD'
       if (head) {
         await file.body.cancel()
       }
-      return createFileResponse(file, `disc-${disc}${format.extension}`, head)
+      const filename = `disc-${disc}${file.extension}`
+      const response = createFileResponse(file, filename, head)
+      if (rom.platform === 'amiga') {
+        response.headers.set('Content-Disposition', `inline; filename="${filename}"`)
+      }
+      return response
     },
   )
 

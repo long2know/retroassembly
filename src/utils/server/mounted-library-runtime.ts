@@ -86,7 +86,7 @@ interface MountedLibraryRuntime {
   readPlaylistDisc: (
     disc: PlaylistDiscRequest,
     signal?: AbortSignal,
-  ) => Promise<{ body: ReadableStream; httpEtag: string; size: number }>
+  ) => Promise<{ body: ReadableStream; extension: string; httpEtag: string; size: number }>
   scan: () => Promise<MountedScanStatus>
   scheduleEnrichment: () => void
   stop: () => void

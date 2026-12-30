@@ -19,7 +19,7 @@ const entryLimit = 256
 const chunkSize = 64 * 1024
 const containerExtensions = new Set(['.chd', '.cue', '.m3u', '.m3u8', '.iso', '.ccd', '.gdi', '.pbp', '.7z', '.rar'])
 
-class MountedZipReader extends Reader<FileHandle> {
+export class MountedZipReader extends Reader<FileHandle> {
   private readonly handle: FileHandle
 
   constructor(handle: FileHandle, size: number) {
@@ -186,8 +186,8 @@ export async function getMountedIdentification(rom: MountedRom, root?: MountedRo
     version: 1,
   }
   const extension = path.posix.extname(rom.fileName).toLowerCase()
-  if (rom.platform === 'amiga' && (extension === '.zip' || extension === '.lha')) {
-    return { ...base, error: 'Amiga archives can contain a complete WHDLoad installation; filename fallback only' }
+  if (rom.platform === 'amiga' && ['.zip', '.lha', '.adz', '.dms', '.hdf', '.hdz'].includes(extension)) {
+    return { ...base, error: 'Amiga archives and hardfiles are identified by filename only' }
   }
   if (source.unsupportedReason || containerExtensions.has(extension)) {
     return {

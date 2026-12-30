@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { hash, randomUUID } from 'node:crypto'
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 import type { MountedPlaylistState, MountedSource } from '../../src/constants/mounted-library.ts'
 import { syntheticAmigaControlsDisk, syntheticAmigaControlsPlaylist } from './fixtures/synthetic-amiga-controls.ts'
+import { syntheticAmigaRomCount, syntheticNebulaDisks, syntheticOrbitDisks } from './fixtures/synthetic-amiga.ts'
 
 interface Save {
   fileId: string
@@ -21,13 +22,17 @@ async function register(request: APIRequestContext) {
   expect(response.ok(), await response.text()).toBe(true)
 }
 
-async function open(page: Page, fileName: string) {
-  const query = fileName === syntheticAmigaControlsDisk ? 'Input' : 'Controls'
-  const result = await page.request.get(`${base}/api/v1/roms/search?query=${query}`)
+async function search(page: Page, query: string) {
+  const result = await page.request.get(`${base}/api/v1/roms/search`, { params: { query } })
   expect(result.ok(), await result.text()).toBe(true)
   const { roms }: { roms: { fileName: string; id: string; mountedSource: MountedSource; platform: string }[] } =
     await result.json()
-  const game = roms.find((rom) => rom.fileName === fileName && rom.platform === 'amiga')
+  return roms.filter((rom) => rom.platform === 'amiga')
+}
+
+async function open(page: Page, fileName: string) {
+  const roms = await search(page, fileName === syntheticAmigaControlsDisk ? 'Input' : 'Controls')
+  const game = roms.find((rom) => rom.fileName === fileName)
   if (!game) {
     throw new Error(`Missing indexed Amiga fixture: ${fileName}`)
   }
@@ -80,6 +85,17 @@ function overlayButton(page: Page, name: string) {
 async function pause(page: Page) {
   await page.keyboard.press('Escape')
   await expect(overlayButton(page, 'Resume')).toBeFocused()
+}
+
+function discButton(page: Page, index: number) {
+  return page.getByRole('group', { name: 'Change disc' }).getByRole('button', { exact: true, name: `Disc ${index}` })
+}
+
+async function selectDisc(page: Page, index: number) {
+  const button = discButton(page, index)
+  await button.press('Enter')
+  await expect(button).toHaveAttribute('aria-pressed', 'true')
+  await expect(button).toBeEnabled()
 }
 
 async function saveAndExit(page: Page, color: string) {
@@ -165,23 +181,11 @@ test('Amiga joystick fire, DF0 changes, and playlist saves use the selected ADF 
   if (!playlist) {
     throw new Error('The indexed Amiga M3U has no mounted playlist')
   }
-  const choices = page.getByRole('group', { name: 'Change disc' })
-  function disc(index: number) {
-    return choices.getByRole('button', { exact: true, name: `Disc ${index}` })
-  }
-  async function switchAndBoot(index: number, color: string) {
-    await disc(index).press('Enter')
-    await expect(disc(index)).toHaveAttribute('aria-pressed', 'true')
-    await expect(disc(index)).toBeEnabled()
-    await overlayButton(page, 'Restart').click()
-    await expectColor(page, color)
-  }
-
   await page.keyboard.down('j')
   await expectColor(page, '2d4')
   await page.keyboard.up('j')
   await pause(page)
-  await expect(disc(1)).toHaveAttribute('aria-pressed', 'true')
+  await expect(discButton(page, 1)).toHaveAttribute('aria-pressed', 'true')
   await page.route(
     (url) =>
       url.pathname === `${base}/api/v1/roms/${game.id}/discs/2` &&
@@ -189,11 +193,10 @@ test('Amiga joystick fire, DF0 changes, and playlist saves use the selected ADF 
     (route) => route.fulfill({ status: 409 }),
     { times: 1 },
   )
-  await disc(2).press('Enter')
+  await discButton(page, 2).press('Enter')
   await expect(page.locator('.game-overlay').getByRole('alert')).toHaveText(/Could not load the disc/u)
-  await expect(disc(1)).toHaveAttribute('aria-pressed', 'true')
-  await disc(2).press('Enter')
-  await expect(disc(2)).toHaveAttribute('aria-pressed', 'true')
+  await expect(discButton(page, 1)).toHaveAttribute('aria-pressed', 'true')
+  await selectDisc(page, 2)
   // Save while still paused. The guest has not advanced through the drive's
   // insertion delay, but the user's selected disk must survive both restores.
   const save = await saveAndExit(page, '2d4')
@@ -201,7 +204,7 @@ test('Amiga joystick fire, DF0 changes, and playlist saves use the selected ADF 
   await page.getByRole('button', { name: /^Continue\b/u }).click({ timeout: 90_000 })
   await expectColor(page, '2d4')
   await pause(page)
-  await expect(disc(2)).toHaveAttribute('aria-pressed', 'true')
+  await expect(discButton(page, 2)).toHaveAttribute('aria-pressed', 'true')
   await overlayButton(page, 'Restart').click()
   await expectColor(page, 'b43')
   await page.evaluate(() => {
@@ -225,13 +228,128 @@ test('Amiga joystick fire, DF0 changes, and playlist saves use the selected ADF 
     Reflect.deleteProperty(navigator, 'getGamepads')
   })
   await pause(page)
-  await switchAndBoot(1, '35d')
+  await selectDisc(page, 1)
+  await overlayButton(page, 'Restart').click()
+  await expectColor(page, '35d')
   await pause(page)
   const state = page.locator('button.game-state').filter({ has: page.getByAltText(save.id, { exact: true }) })
   await state.press('Enter')
   await expectColor(page, '2d4')
   await pause(page)
-  await expect(disc(2)).toHaveAttribute('aria-pressed', 'true')
+  await expect(discButton(page, 2)).toHaveAttribute('aria-pressed', 'true')
   await overlayButton(page, 'Restart').click()
   await expectColor(page, 'b43')
+})
+
+test('one ES-DE Amiga card boots ZIPs in M3U order, signals DF0 live and restores the selected disk', async ({
+  page,
+  request,
+}, testInfo) => {
+  await register(page.request)
+  const results = await search(page, 'Orbit')
+  const games = results.filter(({ fileName }) => fileName.startsWith('Orbit.m3u/'))
+  expect(games.map(({ fileName }) => fileName)).toEqual(['Orbit.m3u/Orbit.m3u'])
+  const [{ id, mountedSource }] = games
+  const { playlist } = mountedSource
+  if (!playlist) {
+    throw new Error('Missing ES-DE Amiga playlist')
+  }
+  expect(playlist.discs.map(({ path }) => path)).toEqual(
+    syntheticOrbitDisks.map(({ fileName }) => `amiga1200/Orbit.m3u/${fileName}`),
+  )
+  const discPath = `${base}/api/v1/roms/${id}/discs/`
+  const anonymous = await request.get(`${discPath}1?revision=${playlist.revision}`)
+  expect(anonymous.status()).toBe(400)
+  expect(await anonymous.json()).toEqual({ message: 'Unauthorized' })
+  const stale = await page.request.get(`${discPath}2?revision=${'0'.repeat(64)}`)
+  expect(stale.status()).toBe(409)
+  for (const [index, disk] of syntheticOrbitDisks.entries()) {
+    const response = await page.request.get(`${discPath}${index + 1}?revision=${playlist.revision}`)
+    expect(response.status()).toBe(200)
+    expect(response.headers().etag).toBe(`"${playlist.discs[index].revision}"`)
+    expect(hash('sha256', await response.body())).toBe(hash('sha256', await disk.create()))
+  }
+
+  await page.setViewportSize({ height: 960, width: 1440 })
+  await page.goto(`${base}/library/platform/amiga`)
+  const cards = page.locator('main .game-entry')
+  await expect(cards).toHaveCount(syntheticAmigaRomCount)
+  await page.getByRole('main').getByRole('textbox', { name: 'Filter games' }).fill('.m3u')
+  await expect(cards).toHaveCount(3)
+  const orbit = cards.and(page.getByTitle(/^Orbit\.m3u\//u))
+  await expect(orbit).toHaveCount(1)
+  await expect(orbit.getByText('Orbit', { exact: true })).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('amiga-esde-grid.png') })
+  await orbit.click()
+  await page.getByRole('button', { exact: true, name: 'Start' }).click({ timeout: 90_000 })
+  await expectColor(page, '3ad')
+  await pause(page)
+  await expect(discButton(page, 1)).toHaveAttribute('aria-pressed', 'true')
+  await selectDisc(page, 2)
+  await overlayButton(page, 'Resume').click()
+  // Only disk one's running bootblock can latch this color in response to DF0 /CHNG.
+  await expectColor(page, 'b4d')
+  await pause(page)
+  const save = await saveAndExit(page, 'b4d')
+  expect(save.playlist).toEqual({ disc: 2, revision: playlist.revision })
+  await page.getByRole('button', { name: /^Continue\b/u }).click({ timeout: 90_000 })
+  await expectColor(page, 'b4d')
+  await pause(page)
+  await expect(discButton(page, 2)).toHaveAttribute('aria-pressed', 'true')
+  await overlayButton(page, 'Restart').click()
+  await expectColor(page, 'e63')
+  await pause(page)
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('amiga-esde-disc-two.png') })
+  await selectDisc(page, 3)
+  await overlayButton(page, 'Restart').click()
+  await expectColor(page, 'ac5')
+})
+
+test('a numbered ES-DE Amiga folder without a descriptor boots and resumes disk 20', async ({ page }, testInfo) => {
+  await register(page.request)
+  const results = await search(page, 'Nebula')
+  const games = results.filter(({ fileName }) => fileName.startsWith('Nebula'))
+  expect(games.map(({ fileName }) => fileName)).toEqual(['Nebula.m3u/Nebula.m3u'])
+  const [{ fileName, id, mountedSource }] = games
+  const { playlist } = mountedSource
+  if (!playlist?.inferred) {
+    throw new Error('Missing inferred playlist for the numbered Amiga disks')
+  }
+  expect(playlist.discs.map(({ path }) => path)).toEqual(
+    syntheticNebulaDisks.map(({ fileName }) => `amiga/Nebula.m3u/${fileName}`),
+  )
+  const descriptor = await page.request.get(`${base}/api/v1/roms/${id}/content`)
+  expect(descriptor.status()).toBe(200)
+  expect(await descriptor.text()).toBe(`${syntheticNebulaDisks.map(({ fileName }) => fileName).join('\n')}\n`)
+  const discPath = `${base}/api/v1/roms/${id}/discs/`
+  const last = await page.request.get(`${discPath}20?revision=${playlist.revision}`)
+  expect(last.status()).toBe(200)
+  expect(hash('sha256', await last.body())).toBe(hash('sha256', syntheticNebulaDisks[19].create()))
+  const invalid = await page.request.get(`${discPath}21?revision=${playlist.revision}`)
+  expect(invalid.status()).toBe(400)
+
+  await page.setViewportSize({ height: 960, width: 1440 })
+  await page.goto(`${base}/library/platform/amiga/rom/${encodeURIComponent(fileName)}?rom_id=${id}`)
+  await page.getByRole('button', { exact: true, name: 'Start' }).click({ timeout: 90_000 })
+  await expectColor(page, 'a40')
+  await pause(page)
+  await expect(page.getByRole('group', { name: 'Change disc' }).getByRole('button')).toHaveCount(20)
+  await selectDisc(page, 20)
+  await overlayButton(page, 'Restart').click()
+  await expectColor(page, '3d6')
+
+  // The last disk latches a keypress so Continue cannot pass by simply rebooting it.
+  await page.keyboard.down('a')
+  await expectColor(page, '2cf')
+  await page.keyboard.up('a')
+  await pause(page)
+  const save = await saveAndExit(page, '2cf')
+  expect(save.playlist).toEqual({ disc: 20, revision: playlist.revision })
+  await page.getByRole('button', { name: /^Continue\b/u }).click({ timeout: 90_000 })
+  await expectColor(page, '2cf')
+  await pause(page)
+  await expect(discButton(page, 20)).toHaveAttribute('aria-pressed', 'true')
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('amiga-esde-disc-twenty.png') })
+  await overlayButton(page, 'Restart').click()
+  await expectColor(page, '3d6')
 })

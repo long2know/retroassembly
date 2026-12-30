@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict'
+import { hash } from 'node:crypto'
 import { it } from 'node:test'
+import { gzipSync } from 'node:zlib'
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
-import { readWHDArchive } from '#@/pages/library/utils/puae-archive.ts'
+import { Nostalgist } from 'nostalgist'
+import { puaeOptions } from '#@/constants/core-options/puae.ts'
+import { platformMap } from '#@/constants/platform.ts'
+import { prepareMountedPlaylist } from '#@/pages/library/utils/mounted-playlist.ts'
+import { inflatePuaeGzip, readPuaeBytes, readWHDArchive } from '#@/pages/library/utils/puae-archive.ts'
 import { getWHDInstall, prepareWHDHelper, puaeConfig, validatePuaeDisk } from '#@/pages/library/utils/puae-media.ts'
 import { preparePuaeMedia } from '#@/pages/library/utils/puae.ts'
+import { getRomGoodcodes } from '#@/utils/client/library.ts'
+import { syntheticAmigaMedia } from '../e2e/fixtures/synthetic-amiga.ts'
 
 function executable() {
   const bytes = Buffer.alloc(32 + 128 + 4)
@@ -40,6 +48,11 @@ async function zip(files: Record<string, Uint8Array>, unixMode?: number) {
   return await writer.close()
 }
 
+function prepareFloppy(fileName: string) {
+  const rom = { fileContent: '/disk', fileName }
+  return preparePuaeMedia({ core: 'puae' }, { bioses: [], mountedPath: `amiga/${fileName}`, rom }, false)
+}
+
 await it('accepts non-DOS raw and extended ADFs and rejects truncated or inconsistent track tables', () => {
   for (const size of [880 * 1024, 1760 * 1024, 166 * 12 * 512, 162 * 22 * 528]) {
     validatePuaeDisk(new Uint8Array(size))
@@ -64,8 +77,12 @@ await it('selects matching Kickstarts and reports missing or corrupt explicit ch
   const rom = { fileContent: '/game', fileName: 'Signal.adf' }
   const a500 = 'kick34005.A500'
   const a1200 = 'kick40068.A1200'
-  assert.equal(puaeConfig({}, [a500, 'WHDLoad']).puae_kickstart, 'aros')
+  assert.equal(puaeConfig({}, [a500, 'WHDLoad']).puae_kickstart, a500)
+  assert.equal(puaeConfig({ puae_model: 'A1200' }, [a500, 'WHDLoad']).puae_kickstart, 'aros')
   assert.equal(puaeConfig({ puae_model: 'A500' }, [a1200, a500]).puae_kickstart, a500)
+  assert.throws(() => puaeConfig({ puae_kickstart: a1200, puae_model: 'A500' }, [a1200]), {
+    key: 'error.amigaKickstart',
+  })
   assert.equal(puaeConfig({ puae_kickstart: 'aros' }, [a1200]).puae_kickstart, 'aros')
   const selected = 'kick39106.A1200'
   assert.equal(puaeConfig({ puae_kickstart: selected }, [a1200, selected]).puae_kickstart, selected)
@@ -83,6 +100,241 @@ await it('selects matching Kickstarts and reports missing or corrupt explicit ch
   }
   assert.equal(requests.length, 1)
   assert.match(requests[0], /\/api\/v1\/files\/mounted%2Fbios%2Fkick$/u)
+})
+
+await it('classifies tagged ZIPs before choosing hardware and verified firmware across ES-DE roots', async (t) => {
+  const disk = syntheticAmigaMedia.adf.create()
+  const name = 'Signal v1.2 (1991)(Studio)[cr Team].ZIP'
+  const media = await zip({
+    '__MACOSX/._Other.adf': Buffer.from('not a disk'),
+    'Readme.txt': Buffer.from('notes'),
+    'Set/.hidden.slave': Buffer.from('not a slave'),
+    'Set/Signal (1991)(Studio)[cr Team].AdF': disk,
+    'Set/Signal.info': Buffer.from('icon'),
+  })
+  const original = Uint8Array.from(media)
+  const a500 = 'kick34005.A500'
+  const a600 = 'kick40063.A600'
+  const a1200 = 'kick40068.A1200'
+  const verified = [a500, a600, a1200]
+  const pair = ['kick40060.CD32', 'kick40060.CD32.ext']
+  const bioses = [...verified, ...pair, 'WHDLoad.prefs', 'WHDLoad'].map((fileName) => ({
+    fileId: `mounted/bios/${fileName}`,
+    fileName,
+  }))
+  for (const requirement of platformMap.amiga.bioses || []) {
+    if (verified.includes(requirement.name)) {
+      t.mock.property(requirement, 'md5', hash('md5', requirement.name))
+    }
+  }
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', (url) => {
+    const id = decodeURIComponent(String(url)).split('/').at(-1) || ''
+    requests.push(id)
+    return Promise.resolve(new Response(url === '/game' ? media : id))
+  })
+  const rom = { fileContent: '/game', fileName: name }
+  for (const [root, model, kickstart, settings] of [
+    ['amiga', 'A500', a500, {}],
+    ['Amiga500', 'A500', a500, { puae_model: 'auto' }],
+    ['AMIGA600', 'A600', a600, {}],
+    ['amiga1200', 'A1200', a1200, {}],
+    ['amigacd32', 'A1200', a1200, {}],
+    ['amiga/Extras (AGA)', 'A1200', a1200, {}],
+    ['amiga/Other [A1200]', 'A1200', a1200, {}],
+    ['amiga1200', 'A500', a500, { puae_model: 'A500' }],
+    ['amiga', 'A600', a600, { puae_kickstart: a600 }],
+  ] as const) {
+    requests.length = 0
+    const boot = await preparePuaeMedia(
+      { core: 'puae', retroarchCoreConfig: settings, state: '/private' },
+      { bioses, mountedPath: `${root}/Nested/${name}`, rom },
+      false,
+    )
+    assert.deepEqual(requests, ['game', ...verified])
+    assert.equal(boot.mount, undefined)
+    assert.equal(boot.options.state, '/private')
+    assert.equal(boot.options.retroarchCoreConfig.puae_model, model, root)
+    assert.equal(boot.options.retroarchCoreConfig.puae_kickstart, kickstart, root)
+    assert.deepEqual(boot.options.rom, { fileContent: Uint8Array.from(disk), fileName: 'disk.adf' })
+  }
+  assert.deepEqual(media, original)
+  assert.equal(rom.fileName, name)
+  const selector = puaeOptions.find((option) => option.name === 'puae_kickstart')
+  assert.ok(selector && verified.every((file) => selector.options.includes(file)))
+  assert.ok(!pair.some((file) => selector.options.includes(file)))
+})
+
+await it('rejects unsafe or ambiguous ZIPs, and never boots an ADF in place of an invalid slave', async (t) => {
+  const disk = syntheticAmigaMedia.adf.create()
+  const rom = { fileContent: '/game', fileName: 'Signal.zip' }
+  let archive: Uint8Array<ArrayBuffer>
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response(archive)))
+  function prepare() {
+    return preparePuaeMedia({ core: 'puae' }, { bioses: [], rom }, false)
+  }
+  const invalid: Record<string, Uint8Array>[] = [
+    { '../out.adf': disk },
+    { 'Notes.txt': Buffer.from('not a disk') },
+    { 'Unsupported.ipf': disk },
+    { 'A.adf': disk, 'B.ADF': disk },
+    { 'A.adf': disk, 'Nested/B.HDF': disk },
+    { 'A.adf': disk, 'Nested/B.ISO': disk },
+  ]
+  for (const files of invalid) {
+    archive = await zip(files)
+    await assert.rejects(prepare(), { key: 'error.amigaZip' })
+  }
+  archive = await zip({ 'data/Disk.adf': disk, 'Game.slave': Buffer.of(0) })
+  await assert.rejects(prepare(), { key: 'error.amigaArchive' })
+  archive = await zip({ 'Incomplete.adf': disk.subarray(0, -1) })
+  await assert.rejects(prepare(), { key: 'error.amigaDisk' })
+})
+
+await it('stages gzip ADZ as validated ADF and rejects unbounded, corrupt or mislabelled images', async (t) => {
+  const disk = syntheticAmigaMedia.adf.create()
+  const compressed = gzipSync(disk)
+  let media: Uint8Array<ArrayBuffer> = compressed
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response(media)))
+  for (const fileName of ['Test.ADZ', 'Backup.zip']) {
+    media = fileName.endsWith('.zip') ? await zip({ 'Set/Test.aDz': compressed }) : compressed
+    const { options } = await prepareFloppy(fileName)
+    assert.deepEqual(options.rom, { fileContent: Uint8Array.from(disk), fileName: 'disk.adf' })
+    assert.equal(options.retroarchCoreConfig.puae_model, 'A500')
+    assert.equal(options.retroarchCoreConfig.puae_kickstart, 'aros')
+  }
+  const crc = Buffer.from(compressed)
+  crc[crc.length - 8] += 1
+  const tooShort = Buffer.from(compressed)
+  tooShort.writeUInt32LE(512, tooShort.length - 4)
+  for (media of [crc, tooShort, compressed.subarray(0, -1), disk, gzipSync(disk.subarray(0, -1))]) {
+    await assert.rejects(prepareFloppy('Test.adz'), { key: 'error.amigaDisk' })
+  }
+  media = Buffer.concat([compressed], disk.length)
+  await assert.rejects(prepareFloppy('Test.adf'), { key: 'error.amigaDisk' })
+  await assert.rejects(inflatePuaeGzip(compressed, disk.length - 1), RangeError)
+  const response = new Response(disk, { headers: { 'content-length': '1' } })
+  await assert.rejects(readPuaeBytes(response, disk.length - 1), RangeError)
+})
+
+await it('keeps DMS native and checks complete tracks, headers and packed data before launching', async (t) => {
+  const complete = syntheticAmigaMedia.dms.create()
+  let media = complete
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response(media)))
+  const { options } = await prepareFloppy('Test.DMS')
+  assert.deepEqual(options.rom, { fileContent: Uint8Array.from(complete), fileName: 'disk.dms' })
+  for (const offset of [54, 56 + 18, 56 + 20 + 42]) {
+    media = Buffer.from(complete)
+    media[offset] += 1
+    await assert.rejects(prepareFloppy('Test.DMS'), { key: 'error.amigaDMS' })
+  }
+  media = complete.subarray(0, -1)
+  await assert.rejects(prepareFloppy('Test.DMS'), { key: 'error.amigaDMS' })
+})
+
+await it('stages up to 20 mixed Amiga members in M3U order using revision-bound URLs and verified DF0 selection', async (t) => {
+  t.mock.property(process, 'env', { BASE_URL: '/retro/games' })
+  const disk = syntheticAmigaMedia.adf.create()
+  const dms = syntheticAmigaMedia.dms.create()
+  const members = Array.from({ length: 20 }, (_, index) => {
+    disk[2048] = index + 1
+    return { bytes: Uint8Array.from(gzipSync(disk)), extension: 'ADZ' }
+  })
+  disk[2048] = 1
+  members[0] = { bytes: await zip({ 'Nested/Part.ADF': disk }), extension: 'ZIP' }
+  disk[2048] = 2
+  members[1] = { bytes: disk, extension: 'adf' }
+  members[19] = { bytes: await zip({ 'Nested/Last.DMS': dms }), extension: 'zip' }
+  const playlist = {
+    discs: members.map(({ extension }, index) => ({
+      path: `amiga600/Set.m3u/Part ${20 - index}.${extension}`,
+      revision: String(index),
+    })),
+    revision: 'c'.repeat(64),
+  }
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    const request = new URL(url, 'https://example.test')
+    const disc = Number(request.pathname.split('/').at(-1))
+    assert.equal(request.pathname, `/retro/games/api/v1/roms/my%2Fid/discs/${disc}`)
+    assert.equal(request.search, `?revision=${playlist.revision}`)
+    assert.equal(init.credentials, 'same-origin')
+    requests.push(`${init.method} ${disc}`)
+    return Promise.resolve(new Response(init.method === 'GET' ? members[disc - 1].bytes : null))
+  })
+  const files = new Map<string, Uint8Array>()
+  const prefix = '/home/web_user/retroarch/userdata/content/'
+  const options = { multiDiscIndex: 0 }
+  let current = 0
+  t.mock.method(Nostalgist, 'prepare', async ({ rom, state, retroarchCoreConfig }) => {
+    assert.equal(state, undefined)
+    assert.equal(retroarchCoreConfig.puae_floppy_multidrive, 'disabled')
+    assert.equal(retroarchCoreConfig.puae_floppy_write_protection, 'enabled')
+    files.set(prefix + rom[0].fileName, new Uint8Array(await rom[0].fileContent.arrayBuffer()))
+    files.set(prefix + rom[1].fileName, rom[1].fileContent)
+    const controls = {
+      get_current_disk: () => current,
+      get_disk_count: () => members.length,
+      set_current_disk(index: number) {
+        current = index
+      },
+    }
+    return {
+      getEmscripten: () => ({ stackRestore: (stack) => assert.equal(stack, 1), stackSave: () => 1 }),
+      getEmscriptenFS: () => ({ writeFile: (path, bytes) => files.set(path, bytes) }),
+      getEmscriptenModule: () => ({ cwrap: (name) => controls[name] }),
+      getEmulatorOptions: () => options,
+      saveState: () => Promise.resolve({ multiDiscIndex: current + 1 }),
+      start() {
+        assert.equal(files.size, members.length + 1)
+      },
+    }
+  })
+  const settings = { core: 'puae', state: '/private' }
+  await assert.rejects(
+    prepareMountedPlaylist(settings, 'my/id', { ...playlist, discs: [...playlist.discs, playlist.discs[0]] }),
+    /number of Amiga playlist disks/u,
+  )
+  const { playlistPlayback } = await prepareMountedPlaylist(settings, 'my/id', playlist)
+  assert.deepEqual(requests, ['GET 1'])
+  await playlistPlayback.start()
+  const manifest = new TextDecoder().decode(files.get(`${prefix}game.m3u`))
+  const expected = Array.from({ length: 19 }, (_, index) => `disk-${index + 1}.adf`)
+  assert.equal(manifest, [...expected, 'disk-20.dms', ''].join('\n'))
+  for (const [index, name] of expected.entries()) {
+    assert.equal(files.get(prefix + name)?.[2048], index + 1)
+  }
+  assert.deepEqual(files.get(`${prefix}disk-20.dms`), Uint8Array.from(dms))
+  await playlistPlayback.select(20)
+  assert.equal(requests.at(-1), 'HEAD 20')
+  assert.equal(playlistPlayback.getDisc(), 20)
+  const saved = await playlistPlayback.saveState()
+  assert.equal(saved.multiDiscIndex, 20)
+  await assert.rejects(playlistPlayback.loadState('/private', { disc: 20, revision: 'old' }), /revision/u)
+  playlistPlayback.close()
+  members[0] = { bytes: await zip({ 'A.adf': disk, 'B.adf': disk }), extension: 'zip' }
+  await assert.rejects(prepareMountedPlaylist(settings, 'my/id', playlist), {
+    detail: '1',
+    key: 'error.amigaPlaylistDisk',
+  })
+})
+
+await it('strips Amiga tags and a single extension without rewriting versions, paths or manual titles', () => {
+  const tagged = getRomGoodcodes({ fileName: 'Polar Signal (1992)(Demo Studio)[cr Group].zip', platform: 'amiga' })
+  assert.equal(tagged.rom, 'Polar Signal')
+  assert.ok(!tagged.codes.version?.demo)
+  for (const [fileName, expected] of [
+    ['Folder/Example.ADF', 'Example'],
+    ['Signal v1.2 (1991)(Studio)[cr Team].ZIP', 'Signal v1.2'],
+    ['Game.m3u/Game.m3u', 'Game'],
+    ['Amiga - Hardfiles - HDF/Some.Title v1.2.HDZ', 'Some.Title v1.2'],
+  ]) {
+    const rom = { fileName, platform: 'amiga' }
+    assert.equal(getRomGoodcodes(rom).rom, expected)
+    assert.equal(rom.fileName, fileName)
+    const gameName = 'My edition (custom) v2.3'
+    assert.equal(getRomGoodcodes({ ...rom, gameName }).rom, gameName)
+  }
 })
 
 await it('rejects unsafe names, links, path collisions and CRC failures before mounting ZIP files', async () => {
@@ -211,9 +463,11 @@ await it('keeps stock WHDLoad on AROS where possible and blocks incompatible 20+
 await it('uses fixed drives, keeps nested game bytes and ignores launch scripts and uploaded tools', async (t) => {
   const original = slave('data', 19)
   const payload = Buffer.from('signal')
+  const disk = syntheticAmigaMedia.adf.create()
   const media = await zip({
     'Other/notes': Buffer.from('not part of the install'),
     'Outer/Inner/Custom name.Slave': original,
+    'Outer/Inner/data/Disk.ADF': disk,
     'Outer/Inner/data/Part/1': payload,
     'Outer/Inner/Load': Buffer.from('untrusted'),
     'Outer/Inner/S/Startup-Sequence': Buffer.from('untrusted'),
@@ -260,11 +514,13 @@ await it('uses fixed drives, keeps nested game bytes and ignores launch scripts 
   assert.match(drives, /^filesystem2=rw,DH0:Game:"\/WHDGame\/",0$/mu)
   assert.doesNotMatch(drives, /Custom name|Install\.ZIP/u)
   assert.equal(result.options.retroarchCoreConfig.puae_kickstart, 'aros')
+  assert.equal(result.options.retroarchCoreConfig.puae_model, 'A1200')
   assert.equal(result.options.retroarchCoreConfig.puae_use_whdload, 'disabled')
   assert.ok(!result.options.bios.length)
   assert.deepEqual(files.get('/WHDLoad/C/WHDLoad'), new Uint8Array(external))
   assert.deepEqual(files.get('/WHDGame/game.slave'), new Uint8Array(original))
   assert.deepEqual(files.get('/WHDGame/data/Part/1'), new Uint8Array(payload))
+  assert.deepEqual(files.get('/WHDGame/data/Disk.ADF'), new Uint8Array(disk))
   assert.equal(new TextDecoder().decode(files.get('/WHDGame/load')), 'C:WHDLoad game.slave PRELOAD DATA=data\n')
   assert.ok(!files.has('/WHDGame/Load') && !files.has('/WHDGame/S/Startup-Sequence') && !files.has('/WHDGame/notes'))
   assert.deepEqual(media, copy)

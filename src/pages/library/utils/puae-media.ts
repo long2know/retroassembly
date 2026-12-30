@@ -1,11 +1,18 @@
-import { platformMap } from '#@/constants/platform.ts'
+import { getMountedCatalogPlatform } from '#@/constants/mounted-library.ts'
+import { amigaCD32Bioses, platformMap } from '#@/constants/platform.ts'
 
 type BootErrorKey =
   | 'error.amigaArchive'
+  | 'error.amigaCD32'
+  | 'error.amigaCD32Firmware'
   | 'error.amigaDisk'
+  | 'error.amigaDMS'
+  | 'error.amigaHardfile'
   | 'error.amigaKickstart'
+  | 'error.amigaPlaylistDisk'
   | 'error.amigaWHDLoad'
   | 'error.amigaWHDLoadAROS'
+  | 'error.amigaZip'
 
 export class PuaeBootError extends Error {
   readonly key: BootErrorKey
@@ -27,12 +34,66 @@ const kickstarts = new Map([
   ['A4030', ['kick40068.A4000']],
 ])
 
-export function puaeConfig(settings: Record<string, string> = {}, available: string[] = [], whd = false) {
-  // A custom .uae file otherwise gets the automatic floppy preset, even for hard drives.
-  const model = whd && settings.puae_model === 'auto' ? 'A1200' : settings.puae_model || 'A1200'
-  const compatible = kickstarts.get(model === 'auto' ? 'A500' : model) ?? []
+interface PuaeProfile {
+  kind: 'cd32' | 'floppy' | 'hardfile' | 'whd'
+  mountedPath?: string
+  name: string
+}
+
+const defaultProfile: PuaeProfile = { kind: 'floppy', name: '' }
+
+function automaticModel({ kind, mountedPath = '', name }: PuaeProfile, selected: string) {
+  if (kind === 'cd32') {
+    return 'CD32'
+  }
+  if (selected === 'kick37175.A500') {
+    return 'A500PLUS'
+  }
+  if (selected.endsWith('.A4000')) {
+    return 'A4030'
+  }
+  if (selected !== 'auto' && selected !== 'aros') {
+    return selected.split('.')[1]
+  }
+  if (getMountedCatalogPlatform('amiga', mountedPath) === 'amigacd32') {
+    return 'A1200'
+  }
+  // The core sees only fixed virtual filenames, not ES-DE roots or original model tags.
+  const tags = `${mountedPath} ${name}`
+  if (/(?:^|[^\da-z])(?:aga|a(?:miga)?[ _-]?1200)(?:$|[^\da-z])/iu.test(tags)) {
+    return 'A1200'
+  }
+  if (/(?:^|[^\da-z])a(?:miga)?[ _-]?600(?:$|[^\da-z])/iu.test(tags)) {
+    return 'A600'
+  }
+  return kind === 'floppy' ? 'A500' : 'A1200'
+}
+
+export function puaeConfig(
+  settings: Record<string, string> = {},
+  available: string[] = [],
+  profile: PuaeProfile = defaultProfile,
+) {
   const selected = settings.puae_kickstart || 'auto'
-  const candidates = compatible.filter((name) => available.includes(name) && !(whd && /^kick3[34]/u.test(name)))
+  const requested = settings.puae_model || 'auto'
+  const cd32 = profile.kind === 'cd32'
+  if (cd32) {
+    if (getMountedCatalogPlatform('amiga', profile.mountedPath) !== 'amigacd32') {
+      throw new PuaeBootError('error.amigaCD32')
+    }
+    if (
+      selected !== 'auto' ||
+      !['auto', 'CD32'].includes(requested) ||
+      amigaCD32Bioses.some(({ name }) => !available.includes(name))
+    ) {
+      throw new PuaeBootError('error.amigaCD32Firmware')
+    }
+  }
+  const model = requested === 'auto' ? automaticModel(profile, selected) : requested
+  const compatible = kickstarts.get(model) ?? []
+  const candidates = compatible.filter(
+    (name) => available.includes(name) && (profile.kind === 'floppy' || !/^kick3[34]/u.test(name)),
+  )
   if (selected !== 'auto' && selected !== 'aros' && !candidates.includes(selected)) {
     throw new PuaeBootError('error.amigaKickstart', selected)
   }
@@ -42,7 +103,7 @@ export function puaeConfig(settings: Record<string, string> = {}, available: str
     puae_physical_keyboard_pass_through: 'enabled',
     puae_physicalmouse: 'enabled',
     ...settings,
-    puae_kickstart: selected === 'auto' ? candidates[0] || 'aros' : selected,
+    puae_kickstart: selected === 'auto' && !cd32 ? candidates[0] || 'aros' : selected,
     puae_mapper_reset: 'RETROK_F11',
     puae_model: model,
     puae_use_whdload: 'disabled',
@@ -54,6 +115,13 @@ export function validatePuaeDisk(bytes: Uint8Array) {
   const magic = new TextDecoder().decode(bytes.subarray(0, 8))
   const modern = magic === 'UAE-1ADF'
   if (!modern && magic !== 'UAE--ADF') {
+    if (
+      /^(?:DMS!|MComprHD|RDSK)/u.test(magic) ||
+      magic.startsWith('PK\u0003\u0004') ||
+      (bytes[0] === 0x1f && bytes[1] === 0x8b)
+    ) {
+      throw invalid
+    }
     // Custom boot blocks need not start with DOS. Allow DD, HD, DiskSpare and sector headers.
     const sizes = new Set([11 * 512, 22 * 512, 12 * 512, 24 * 512, 11 * 528, 22 * 528])
     if (![160, 162, 164, 166].some((tracks) => sizes.has(bytes.length / tracks))) {
@@ -151,8 +219,12 @@ function slaveHeader(bytes: Uint8Array) {
   return { directory, required, version }
 }
 
+export function puaeArchiveNames(archive: Map<string, Uint8Array>) {
+  return [...archive.keys()].filter((name) => !/(?:^|\/)(?:\.|__MACOSX\/)/iu.test(name))
+}
+
 export function getWHDInstall(archive: Map<string, Uint8Array>) {
-  const names = [...archive.keys()].filter((name) => !/(?:^|\/)(?:\.|__MACOSX\/)/iu.test(name))
+  const names = puaeArchiveNames(archive)
   const slaves = names.filter((name) => /\.slave$/iu.test(name))
   const slave = archive.get(slaves[0])
   if (slaves.length !== 1 || !slave) {

@@ -1,4 +1,8 @@
-import { hasMountedCatalogScope } from '#@/constants/mounted-library.ts'
+import {
+  getMountedCatalogPlatform,
+  getMountedLibretroName,
+  hasMountedCatalogScope,
+} from '#@/constants/mounted-library.ts'
 import { isPlatformName, platformMap } from '#@/constants/platform.ts'
 import type { Rom } from '#@/controllers/roms/get-roms.ts'
 import { getLibretroThumbnail } from './library.ts'
@@ -40,13 +44,14 @@ export function getLegacyMountedCoverFallbacks(rom: CoverRom, automaticMetadataE
     providerPlatform && isPlatformName(providerPlatform) ? platformMap[providerPlatform].libretroName : providerPlatform
   const isFbneo = rom.platform === 'arcade' && system === 'FBNeo - Arcade Games'
   const isMame = rom.platform === 'arcade' && Boolean(system && /^MAME(?: \d{4}(?:-Plus)?)?$/u.test(system))
-  if (system && system !== platformMap[rom.platform].libretroName && !isFbneo && !isMame) {
+  const catalogSystem = getMountedLibretroName(getMountedCatalogPlatform(rom.platform, source.path))
+  if (system && system !== catalogSystem && !isFbneo && !isMame) {
     return []
   }
 
   const paths = [
-    { name: libretroName, platform: isFbneo ? 'FBNeo - Arcade Games' : rom.platform },
-    { name: rom.fileName.split('/').at(-1)?.split('.')[0], platform: rom.platform },
+    { name: libretroName, platform: isFbneo ? 'FBNeo - Arcade Games' : catalogSystem },
+    { name: rom.fileName.split('/').at(-1)?.split('.')[0], platform: catalogSystem },
   ]
   const urls: string[] = []
   for (const { name, platform } of paths) {

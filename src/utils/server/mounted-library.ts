@@ -4,6 +4,7 @@ import { and, count, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { getRunTimeEnv } from '#@/constants/env.ts'
 import {
+  getMountedCatalogPlatform,
   getMountedFormat,
   hasMountedCatalogScope,
   isMountedPsxPbp,
@@ -12,7 +13,6 @@ import {
   type MountedLibrarySettings,
   type MountedMediaFile,
   type MountedMetadataProgress,
-  type MountedPlaylistFormat,
   type MountedSource,
 } from '#@/constants/mounted-library.ts'
 import { platformMap, type PlatformName } from '#@/constants/platform.ts'
@@ -41,7 +41,14 @@ import {
   type PlaylistDiscRequest,
 } from './mounted-library-runtime.ts'
 import { inspectMountedPbp } from './mounted-pbp.ts'
-import { inspectMountedPlaylist, isMountedPlaylistPath, openIndexedMountedMedia } from './mounted-playlist.ts'
+import {
+  inspectMountedPlaylists,
+  isMountedPlaylistPath,
+  openIndexedMountedMedia,
+  readInferredPlaylist,
+  type MountedScanItem,
+} from './mounted-playlist.ts'
+import { getUngroupedRomCondition } from './rom-access.ts'
 
 type Library = ReturnType<typeof createDrizzle>['library']
 type ScanSnapshot = Omit<
@@ -65,6 +72,8 @@ const amigaForeverNames = new Map([
   ['kick39106.A1200', 'amiga-os-300-a1200.rom'],
   ['kick40068.A1200', 'amiga-os-310-a1200.rom'],
   ['kick40068.A4000', 'amiga-os-310-a4000.rom'],
+  ['kick40060.CD32', 'amiga-os-310-cd32.rom'],
+  ['kick40060.CD32.ext', 'amiga-os-310-cd32-ext.rom'],
 ])
 
 function visibleMountedCondition(platform?: PlatformName) {
@@ -111,6 +120,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
   let metadata: MountedMetadataProgress = { errors: 0, processed: 0, running: false, total: 0 }
   let bioses: Partial<Record<PlatformName, MountedBios[]>> = {}
   let biosFiles = new Map<string, { path: string; revision: string }>()
+  let playlistZips = new Map<string, boolean>()
   let scanning: Promise<MountedScanStatus> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let metadataTimer: ReturnType<typeof setTimeout> | undefined
@@ -185,9 +195,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     status = { ...status, error: undefined, lastScanStartedAt: new Date().toISOString(), running: true }
     try {
       const warnings: string[] = []
-      const discovered = new Map<string, { fileName: string; platform: PlatformName; source: MountedSource }>()
-      const discs = new Map<string, MountedMediaFile>()
-      const playlists: { format: MountedPlaylistFormat; source: MountedSource }[] = []
+      const discovered = new Map<string, MountedScanItem>()
       for await (const relative of walkMountedFiles(configuration.roms, '', true)) {
         const [system, ...segments] = relative.split('/')
         const platform = resolveMountedPlatform(system)
@@ -195,7 +203,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           continue
         }
         const extension = path.posix.extname(relative)
-        const format = getMountedFormat(platform, extension)
+        const format = getMountedFormat(platform, extension, system)
         if (!format) {
           continue
         }
@@ -203,8 +211,12 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
         const {
           pbpEndPatch,
           revision,
+          size,
           unsupportedReason = format.unsupportedReason,
-        }: Pick<MountedSource, 'pbpEndPatch' | 'revision' | 'unsupportedReason'> = isMountedPsxPbp(platform, extension)
+        }: Pick<MountedSource, 'pbpEndPatch' | 'revision' | 'unsupportedReason'> & { size?: number } = isMountedPsxPbp(
+          platform,
+          extension,
+        )
           ? await inspectMountedPbp(configuration.roms, relative)
           : await getMountedFileInfo(configuration.roms, relative)
         const source: MountedSource = {
@@ -216,19 +228,9 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           revision,
           unsupportedReason,
         }
-        discovered.set(fileId, { fileName: segments.join('/'), platform, source })
-        const playlistFormat = mountedPlaylistFormats[platform]
-        if (playlistFormat) {
-          if (extension.toLowerCase() === playlistFormat.extension) {
-            discs.set(relative, { path: relative, revision })
-          } else if (isMountedPlaylistPath(relative)) {
-            playlists.push({ format: playlistFormat, source })
-          }
-        }
+        discovered.set(fileId, { fileName: segments.join('/'), platform, size, source })
       }
-      for (const playlist of playlists) {
-        Object.assign(playlist.source, await inspectMountedPlaylist(configuration.roms, playlist, discs))
-      }
+      const inspectedZips = await inspectMountedPlaylists(configuration.roms, discovered, playlistZips)
       const discoveredBios = await discoverBios(warnings)
       await assertMountedRootAvailable(configuration.roms)
       if (configuration.bios) {
@@ -264,6 +266,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           const replaced = previous.revision !== item.source.revision
           const compatibilityChanged =
             previous.unsupportedReason !== item.source.unsupportedReason ||
+            previous.groupedBy !== item.source.groupedBy ||
             previous.pbpEndPatch?.offset !== item.source.pbpEndPatch?.offset ||
             previous.pbpEndPatch?.end !== item.source.pbpEndPatch?.end ||
             previous.playlist?.revision !== item.source.playlist?.revision ||
@@ -282,6 +285,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
                 : {
                     ...previous,
                     available: true,
+                    groupedBy: item.source.groupedBy,
                     pbpEndPatch: item.source.pbpEndPatch,
                     playlist: item.source.playlist,
                     playlistIssue: item.source.playlistIssue,
@@ -329,6 +333,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       })
       bioses = discoveredBios.mapped
       biosFiles = discoveredBios.files
+      playlistZips = inspectedZips
       const finishedAt = new Date().toISOString()
       status = {
         biosCount: biosFiles.size,
@@ -341,13 +346,14 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
         unsupported: [...discovered.values()].filter((item) => item.source.unsupportedReason).length,
         warnings: warnings.slice(0, 100),
       }
+      const snapshot = getStatus()
       console.info(
-        `Mounted library: ${status.indexed} indexed, ${status.unavailable} unavailable, ${status.unsupported} unsupported, ${status.biosCount} BIOS files`,
+        `Mounted library: ${snapshot.indexed} indexed, ${snapshot.unavailable} unavailable, ${snapshot.unsupported} unsupported, ${snapshot.biosCount} BIOS files`,
       )
       for (const warning of status.warnings) {
         console.warn(`Mounted library: ${warning}`)
       }
-      return getStatus()
+      return snapshot
     } catch (error) {
       status = {
         ...status,
@@ -401,22 +407,20 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     if (!available) {
       throw new HTTPException(409, { message: 'Hidden mounted ROM is unavailable in the index; rescan required' })
     }
-    let currentRevision
     try {
       if (rom.fileId !== getMountedFileId('roms', relative)) {
         throw new Error('Mounted file identity does not match the saved index')
       }
-      const current = await getMountedFileInfo(configuration.roms, relative)
-      currentRevision = current.revision
     } catch (error) {
       throw new HTTPException(503, { cause: error, message: 'Mounted source unavailable or unsafe; rescan required' })
     }
-    if (currentRevision !== revision) {
-      throw new HTTPException(409, { message: 'Mounted file changed; rescan the mounted library before restoring' })
-    }
-    for (const disc of playlist?.discs ?? []) {
-      const { handle } = await openIndexedMountedMedia(configuration.roms, disc)
-      await handle.close()
+    if (playlist?.inferred) {
+      await currentInferredPlaylist(rom.source)
+    } else {
+      for (const media of [rom.source, ...(playlist?.discs ?? [])]) {
+        const { handle } = await openIndexedMountedMedia(configuration.roms, media)
+        await handle.close()
+      }
     }
     const restored = library
       .update(romTable)
@@ -463,6 +467,11 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       if (!rom?.mountedSource?.available || getMountedFileId('roms', rom.mountedSource.path) !== id) {
         throw new HTTPException(404, { message: 'Mounted file not found' })
       }
+      if (rom.mountedSource.playlist?.inferred) {
+        const content = new Blob([await currentInferredPlaylist(rom.mountedSource)])
+        getIndexedPlaylistDisc(rom.id, rom.mountedSource.playlist.revision, 1)
+        return { body: content.stream(), httpEtag: `"${rom.mountedSource.revision}"`, size: content.size }
+      }
       if (
         rom.mountedSource.unsupportedReason &&
         isMountedPsxPbp(rom.platform, path.posix.extname(rom.mountedSource.path))
@@ -499,6 +508,28 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     }
   }
 
+  function assertIndexedMember(platform: PlatformName, disc: MountedMediaFile) {
+    const member = library
+      .select({ source: romTable.mountedSource })
+      .from(romTable)
+      .where(and(eq(romTable.fileId, getMountedFileId('roms', disc.path)), visibleMountedCondition(platform)))
+      .get()
+    if (!member?.source || member.source.unsupportedReason || member.source.path !== disc.path) {
+      throw new HTTPException(404, { message: 'Mounted playlist disc not found' })
+    }
+    if (member.source.revision !== disc.revision) {
+      throw new HTTPException(409, { message: 'Mounted playlist disc changed; rescan the mounted library' })
+    }
+  }
+
+  async function currentInferredPlaylist(source: MountedSource) {
+    const text = await readInferredPlaylist(configuration.roms, source)
+    for (const disc of source.playlist?.discs ?? []) {
+      assertIndexedMember('amiga', disc)
+    }
+    return text
+  }
+
   function getIndexedPlaylistDisc(id: string, revision: string, index: number) {
     const rom = library
       .select({ fileId: romTable.fileId, platform: romTable.platform, source: romTable.mountedSource })
@@ -520,31 +551,25 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       throw new HTTPException(409, { message: 'Mounted playlist changed; reload the game before loading a disc' })
     }
     const disc = rom.source.playlist.discs[index - 1]
-    if (!disc || path.posix.extname(disc.path).toLowerCase() !== format.extension) {
+    if (!disc || index > format.maxDiscs || !format.extensions.includes(path.posix.extname(disc.path).toLowerCase())) {
       throw new HTTPException(404, { message: 'Mounted playlist disc not found' })
     }
-    const member = library
-      .select({ source: romTable.mountedSource })
-      .from(romTable)
-      .where(and(eq(romTable.fileId, getMountedFileId('roms', disc.path)), visibleMountedCondition(rom.platform)))
-      .get()
-    if (!member?.source || member.source.unsupportedReason || member.source.path !== disc.path) {
-      throw new HTTPException(404, { message: 'Mounted playlist disc not found' })
-    }
-    if (member.source.revision !== disc.revision) {
-      throw new HTTPException(409, { message: 'Mounted playlist disc changed; rescan the mounted library' })
-    }
+    assertIndexedMember(rom.platform, disc)
     return { disc, source: rom.source }
   }
 
   async function openPlaylistDisc(id: string, revision: string, index: number) {
     const { disc, source } = getIndexedPlaylistDisc(id, revision, index)
-    const descriptor = await openIndexedMountedMedia(configuration.roms, source)
-    await descriptor.handle.close()
+    if (source.playlist?.inferred) {
+      await currentInferredPlaylist(source)
+    } else {
+      const descriptor = await openIndexedMountedMedia(configuration.roms, source)
+      await descriptor.handle.close()
+    }
     const file = await openIndexedMountedMedia(configuration.roms, disc)
     try {
       getIndexedPlaylistDisc(id, revision, index)
-      return file
+      return { ...file, extension: path.posix.extname(disc.path) }
     } catch (error) {
       await file.handle.close()
       throw error
@@ -557,9 +582,9 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
   }
 
   async function readPlaylistDisc({ id, index, revision }: PlaylistDiscRequest, signal?: AbortSignal) {
-    const { handle, revision: discRevision, size } = await openPlaylistDisc(id, revision, index)
+    const { extension, handle, revision: discRevision, size } = await openPlaylistDisc(id, revision, index)
     try {
-      return { body: createMountedFileStream(handle, signal), httpEtag: `"${discRevision}"`, size }
+      return { body: createMountedFileStream(handle, signal), extension, httpEtag: `"${discRevision}"`, size }
     } catch (error) {
       await handle.close()
       throw new HTTPException(503, { cause: error, message: 'Mounted source unavailable or unsafe; rescan required' })
@@ -580,14 +605,18 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     if (!source?.available) {
       throw new MountedRepairError('source-unavailable')
     }
-    let info: Awaited<ReturnType<typeof getMountedFileInfo>>
     try {
-      info = await getMountedFileInfo(configuration.roms, source.path)
+      if (source.playlist?.inferred) {
+        await currentInferredPlaylist(source)
+      } else {
+        const file = await openIndexedMountedMedia(configuration.roms, source)
+        await file.handle.close()
+      }
     } catch (error) {
+      if (error instanceof HTTPException && error.status === 409) {
+        throw new MountedRepairError('metadata-stale', error)
+      }
       throw new MountedRepairError('source-unavailable', error)
-    }
-    if (info.revision !== source.revision) {
-      throw new MountedRepairError('metadata-stale')
     }
   }
 
@@ -596,6 +625,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     if (rom.mountedSource && !hasMountedCatalogScope(rom.platform, rom.mountedSource.path)) {
       throw new MountedRepairError('catalog-unsupported')
     }
+    return getMountedCatalogPlatform(rom.platform, rom.mountedSource?.path)
   }
 
   function automaticMetadataEnabled() {
@@ -610,7 +640,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
         unsupported: sql<number>`sum(CASE WHEN json_extract(${romTable.mountedSource}, '$.unsupportedReason') IS NOT NULL THEN 1 ELSE 0 END)`,
       })
       .from(romTable)
-      .where(visibleMountedCondition())
+      .where(and(visibleMountedCondition(), getUngroupedRomCondition(library)))
       .groupBy(romTable.platform)
       .orderBy(romTable.platform)
       .all()
@@ -661,6 +691,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       .where(
         and(
           visibleMountedCondition(options.platform),
+          getUngroupedRomCondition(library),
           sql`json_extract(${romTable.mountedSource}, '$.metadata') != 'manual'`,
           automatic,
           operation === 'artwork' ? and(isNull(romTable.gameBoxartFileIds), isNotNull(romTable.gameName)) : undefined,
@@ -700,6 +731,9 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           continue
         }
         try {
+          if (rom.mountedSource?.playlist?.inferred) {
+            await assertMetadataRepairSource(rom)
+          }
           let artwork: MountedSource['artwork']
           if (operation === 'artwork') {
             const result = await retryMountedArtwork(library, rom)
@@ -829,12 +863,12 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
 
   return {
     async applyMatch(rom: typeof romTable.$inferSelect, { candidateId, intent, snapshot }: MountedMatchSelection) {
-      await assertCatalogSource(rom)
+      const platform = await assertCatalogSource(rom)
       if (snapshot !== matchSnapshot(rom)) {
         throw new MountedRepairError('metadata-stale')
       }
       const { getMountedCatalogEntry } = await import('./mounted-catalog.ts')
-      const entry = await getMountedCatalogEntry(rom.platform, candidateId)
+      const entry = await getMountedCatalogEntry(platform, candidateId)
       const { selectMountedCatalogMatch } = await import('./mounted-metadata.ts')
       return await selectMountedCatalogMatch(library, rom, {
         assertCurrent: () => assertMetadataRepairSource(rom),
@@ -853,6 +887,12 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     async identify(rom: typeof romTable.$inferSelect, match: MountedMetadataMatch) {
       if (!networkAllowed()) {
         throw new HTTPException(403, { message: 'Mounted metadata network access is disabled by server policy' })
+      }
+      if (getMountedCatalogPlatform(rom.platform, rom.mountedSource?.path) === 'amigacd32') {
+        throw new HTTPException(422, { message: 'Use Find match to select a title from the CD32 catalog' })
+      }
+      if (rom.mountedSource?.playlist?.inferred) {
+        await assertMetadataRepairSource(rom)
       }
       const { enrichMountedRom } = await import('./mounted-metadata.ts')
       return await enrichMountedRom(library, rom, {
@@ -880,9 +920,9 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     scan,
     scheduleEnrichment,
     async searchMatches(rom: typeof romTable.$inferSelect, query: string) {
-      await assertCatalogSource(rom)
+      const platform = await assertCatalogSource(rom)
       const { searchMountedCatalog } = await import('./mounted-catalog.ts')
-      const candidates = await searchMountedCatalog(rom.platform, query)
+      const candidates = await searchMountedCatalog(platform, query)
       return { candidates, snapshot: matchSnapshot(rom) }
     },
     start() {

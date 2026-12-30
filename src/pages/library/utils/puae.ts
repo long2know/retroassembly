@@ -1,20 +1,15 @@
 import { attemptAsync } from 'es-toolkit'
 import type { Nostalgist } from 'nostalgist'
-import { mountedFilePrefix } from '#@/constants/mounted-library.ts'
-import { platformMap } from '#@/constants/platform.ts'
+import { mountedFilePrefix, type MountedPlaylist } from '#@/constants/mounted-library.ts'
+import { amigaCD32Bioses, platformMap } from '#@/constants/platform.ts'
 import { cdnHost } from '#@/utils/isomorphic/cdn.ts'
 import { getFileMd5 } from '#@/utils/isomorphic/misc.ts'
 import { getFileUrl } from './file.ts'
-import { maxWHDArchiveSize, readWHDArchive } from './puae-archive.ts'
+import { readPuaeBytes, readWHDArchive } from './puae-archive.ts'
 import { installPuaeControls } from './puae-controls.ts'
-import {
-  getWHDInstall,
-  maxWHDExecutableSize,
-  prepareWHDHelper,
-  PuaeBootError,
-  puaeConfig,
-  validatePuaeDisk,
-} from './puae-media.ts'
+import { preparePuaeFloppy, resolvePuaeImage } from './puae-image.ts'
+import { type getWHDInstall, maxWHDExecutableSize, prepareWHDHelper, puaeConfig } from './puae-media.ts'
+import { maxPuaeCDSize, maxPuaeHardfileSize, preparePuaeStorage } from './puae-storage.ts'
 
 interface Unpacker {
   callMain: (args: string[]) => number
@@ -97,37 +92,27 @@ async function decodeLha(archive: Uint8Array, output: Uint8Array) {
   }
 }
 
-async function fetchFile(url: string, limit: number) {
-  const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin' })
-  if (!response.ok || !response.body) {
-    throw new Error('Amiga file is unavailable')
-  }
-  let size = 0
-  const stream = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        size += chunk.length
-        if (size > limit) {
-          throw new RangeError('Amiga file exceeds size limit')
-        }
-        controller.enqueue(chunk)
-      },
-    }),
-  )
-  return new Uint8Array(await new Response(stream).arrayBuffer())
+function fetchFile(url: string) {
+  return fetch(url, { cache: 'no-store', credentials: 'same-origin' })
 }
 
 interface PuaeSource {
   bioses: { fileId: string; fileName: string }[]
+  mountedPath?: string
   rom: { fileContent: string; fileName: string }
 }
 
-async function getKickstarts(bioses: PuaeSource['bioses']) {
+async function getKickstarts(bioses: PuaeSource['bioses'], cd32: boolean) {
   const firmware = new Map<string, Uint8Array<ArrayBuffer>>()
   for (const { md5, name } of platformMap.amiga.bioses || []) {
+    if (!md5 || cd32 !== amigaCD32Bioses.some((bios) => bios.name === name)) {
+      continue
+    }
     const bios = bioses.find(({ fileName }) => fileName === name)
-    if (md5 && bios) {
-      const [, bytes] = await attemptAsync(() => fetchFile(getFileUrl(bios.fileId), 512 * 1024))
+    if (bios) {
+      const [, bytes] = await attemptAsync(async () =>
+        readPuaeBytes(await fetchFile(getFileUrl(bios.fileId)), 512 * 1024),
+      )
       if (bytes && (await getFileMd5(new Blob([bytes]))) === md5) {
         firmware.set(name, bytes)
       }
@@ -141,6 +126,14 @@ interface PuaeFileSystem {
   writeFile: (path: string, bytes: Uint8Array) => void
 }
 
+interface PreparedPuaeMedia {
+  mount?: (fs: PuaeFileSystem) => void
+  options: Parameters<typeof Nostalgist.prepare>[0] & {
+    bios: { fileContent: Uint8Array<ArrayBuffer>; fileName: string }[]
+    retroarchCoreConfig: ReturnType<typeof puaeConfig>
+  }
+}
+
 function writeDrive(fs: PuaeFileSystem, root: '/WHDGame' | '/WHDLoad', files: Map<string, Uint8Array>) {
   for (const [name, bytes] of files) {
     const path = `${root}/${name}`
@@ -151,40 +144,57 @@ function writeDrive(fs: PuaeFileSystem, root: '/WHDGame' | '/WHDLoad', files: Ma
 
 export async function preparePuaeMedia(
   options: Parameters<typeof Nostalgist.prepare>[0],
-  { bioses, rom }: PuaeSource,
-  playlist: boolean,
-) {
-  const whd = /\.(?:zip|lha)$/iu.test(rom.fileName)
-  const firmware = await getKickstarts(bioses)
+  { bioses, mountedPath, rom }: PuaeSource,
+  playlist: MountedPlaylist | boolean,
+): Promise<PreparedPuaeMedia> {
+  const image = playlist ? undefined : await resolvePuaeImage(rom.fileName, () => fetchFile(rom.fileContent), decodeLha)
+  const firmware = await getKickstarts(bioses, image?.kind === 'cd32')
+  const sourceName = typeof playlist === 'object' ? playlist.discs[0]?.path : image?.name
   const configured = {
     ...options,
     bios: [...firmware].map(([fileName, fileContent]) => ({ fileContent, fileName })),
     cache: { core: true, shader: true },
-    retroarchCoreConfig: puaeConfig(options.retroarchCoreConfig, [...firmware.keys()], whd),
+    retroarchCoreConfig: puaeConfig(options.retroarchCoreConfig, [...firmware.keys()], {
+      kind: image?.kind ?? 'floppy',
+      mountedPath,
+      name: `${rom.fileName} ${sourceName || ''}`,
+    }),
   }
-  if (playlist) {
+  if (!image) {
     return { options: configured }
   }
-  const [error, media] = await attemptAsync(() =>
-    fetchFile(rom.fileContent, whd ? maxWHDArchiveSize : 11 * 1024 * 1024),
-  )
-  if (!media) {
-    if (error instanceof RangeError) {
-      throw new PuaeBootError(whd ? 'error.amigaArchive' : 'error.amigaDisk')
-    }
-    throw error
+  if (image.kind === 'floppy') {
+    const { bytes, extension } = await preparePuaeFloppy(image)
+    return { options: { ...configured, rom: { fileContent: bytes, fileName: `disk${extension}` } } }
   }
-  if (!whd) {
-    validatePuaeDisk(media)
-    return { options: { ...configured, rom: { fileContent: media, fileName: 'disk.adf' } } }
+  function prepareInstall(install: ReturnType<typeof getWHDInstall>) {
+    return preparePuaeInstall(install, { bioses, firmware, kickstart: configured.retroarchCoreConfig.puae_kickstart })
   }
+  if (image.kind === 'whd') {
+    const result = await prepareInstall(image.install)
+    return { mount: result.mount, options: { ...configured, ...result.options } }
+  }
+  const bytes =
+    image.kind === 'cd32'
+      ? await image.read(maxPuaeCDSize, 'error.amigaCD32')
+      : await image.read(maxPuaeHardfileSize, 'error.amigaHardfile')
+  return await preparePuaeStorage(configured, {
+    bytes,
+    extension: image.extension,
+    firmware,
+    mountedPath,
+    prepareInstall,
+  })
+}
 
-  const [, install] = await attemptAsync(async () =>
-    getWHDInstall(await readWHDArchive(media, /\.lha$/iu.test(rom.fileName) ? decodeLha : undefined)),
-  )
-  if (!install) {
-    throw new PuaeBootError('error.amigaArchive')
-  }
+async function preparePuaeInstall(
+  install: ReturnType<typeof getWHDInstall>,
+  {
+    bioses,
+    firmware,
+    kickstart,
+  }: { bioses: PuaeSource['bioses']; firmware: Map<string, Uint8Array>; kickstart: string },
+) {
   const source = await runtimeAsset(
     'gh/EmulatorJS/libretro-uae@2245d3443cc12447c2c36c591ec50d6ed934fe69/retrodep/WHDLoad_files.zip.c',
     'sha256-Y+v5aOM/Mi13AF2Ki9cy8kdFkeAj+RvLUW/EgREpjiQ=',
@@ -196,8 +206,10 @@ export async function preparePuaeMedia(
   )
   await prepareWHDHelper(helper, install, {
     firmware,
-    kickstart: configured.retroarchCoreConfig.puae_kickstart,
-    loadExecutable: override ? () => fetchFile(getFileUrl(override.fileId), maxWHDExecutableSize) : undefined,
+    kickstart,
+    loadExecutable: override
+      ? async () => readPuaeBytes(await fetchFile(getFileUrl(override.fileId)), maxWHDExecutableSize)
+      : undefined,
   })
 
   // PUAE 2245d34 traps during automatic WHDLoad setup. Boot only our fixed drive config.
@@ -212,7 +224,7 @@ export async function preparePuaeMedia(
       writeDrive(fs, '/WHDGame', install.files)
       fs.mkdirTree('/WHDSaves')
     },
-    options: { ...configured, rom: { fileContent: config, fileName: 'WHDInstall.uae' } },
+    options: { rom: { fileContent: config, fileName: 'WHDInstall.uae' } },
   }
 }
 

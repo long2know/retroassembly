@@ -4,7 +4,7 @@ import { attemptAsync } from 'es-toolkit'
 import { type MouseEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useRevalidator } from 'react-router'
-import { mountedPlaylistFormats, mountedPlaylistMaxDiscs } from '#@/constants/mounted-library.ts'
+import { getMountedCatalogPlatform, mountedPlaylistFormats } from '#@/constants/mounted-library.ts'
 import { platformMap } from '#@/constants/platform.ts'
 import type { GameCorePreference } from '#@/controllers/preference/rom-core-preference.ts'
 import { useLaunchButton } from '#@/pages/library/atoms.ts'
@@ -36,7 +36,16 @@ export function GameButtons({ gameCorePreference }: Readonly<{ gameCorePreferenc
 
   if (rom.mountedSource?.unsupportedReason) {
     const { playlistIssue, unsupportedReason } = rom.mountedSource
-    const extension = mountedPlaylistFormats[rom.platform]?.extension
+    const playlist = mountedPlaylistFormats[rom.platform]
+    const formats = playlist?.extensions.map((extension) => extension.slice(1).toUpperCase()).join(' / ')
+    const amiga = rom.platform === 'amiga'
+    const format = amiga ? t('mountedLibrary.amigaPlaylistFormats', { formats }) : formats
+    let reason = unsupportedReason
+    if (amiga && /\.ipf$/iu.test(rom.fileName)) {
+      reason = t('error.amigaIPF')
+    } else if (amiga && /\.(?:iso|chd|ccd|cue|gdi)$/iu.test(rom.fileName)) {
+      reason = t('error.amigaCD32')
+    }
     return (
       <Callout.Root>
         <Callout.Icon>
@@ -45,12 +54,12 @@ export function GameButtons({ gameCorePreference }: Readonly<{ gameCorePreferenc
         <Callout.Text>
           {playlistIssue
             ? t(`mountedLibrary.playlist${playlistIssue.code}`, {
-                extension,
-                format: extension?.slice(1).toUpperCase(),
+                extension: amiga ? format : playlist?.extension,
+                format,
                 line: playlistIssue.line,
-                maxDiscs: mountedPlaylistMaxDiscs,
+                maxDiscs: playlist?.maxDiscs,
               })
-            : unsupportedReason}
+            : reason}
         </Callout.Text>
       </Callout.Root>
     )
@@ -74,6 +83,9 @@ export function GameButtons({ gameCorePreference }: Readonly<{ gameCorePreferenc
         {['amiga', 'psx', 'n64'].includes(rom.platform) ? (
           <div className='mt-1 text-sm opacity-60'>
             {t('platform.emulationExperimental', { platform: platformName })}
+            {getMountedCatalogPlatform(rom.platform, rom.mountedSource?.path) === 'amigacd32' ? (
+              <p>{t('platform.amigaCD32Note')}</p>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -150,6 +162,7 @@ function GameButtonsContent({ isChangingCore }: Readonly<{ isChangingCore: boole
 
   if (!isPending && (error || playlistStartFailed)) {
     const preparationError = playlist ? 'error.failedToChangeDisc' : 'error.failedToLoadEmulator'
+    const startError = rom.platform === 'amiga' ? 'error.failedToStartAmigaPlaylist' : 'error.failedToStartPlaylist'
     return (
       <div
         className='flex min-h-16 w-full items-center justify-center gap-2 rounded bg-(--accent-3) p-2 lg:w-80'
@@ -159,7 +172,7 @@ function GameButtonsContent({ isChangingCore }: Readonly<{ isChangingCore: boole
         <span className='text-sm opacity-60'>
           {error instanceof PuaeBootError
             ? t(error.key, { detail: error.detail })
-            : t(playlistStartFailed ? 'error.failedToStartPlaylist' : preparationError)}
+            : t(playlistStartFailed ? startError : preparationError)}
         </span>
         <Button onClick={handleClickRetry} size='1' type='button'>
           <span className='icon-[mdi--reload]' />

@@ -41,58 +41,119 @@ in different aliased system directories cannot select the wrong game.
 
 ### Commodore Amiga (experimental)
 
-Keep your existing ROM root mounted read-only. Add an `amiga/` directory inside
-that root, for example `/app/roms/amiga/Homebrew/Signal.adf` in the Compose
-container. Subdirectories are scanned. `Amiga500`, `Amiga600`, `Amiga1200`,
-`AmigaWHDLoad`, `Commodore Amiga` and `WHDLoad` are also recognized without
-renaming existing folders. Use **Settings → ROM / Metadata → Scan ROM folders**
-or wait for the scheduled scan. If you previously saved a platform filter,
-enable Amiga in the Library settings.
+**First scan:** Keep your existing `roms/` and sibling `bios/` mounted read-only
+(`/app/roms` and `/app/bios` in Compose). No renaming, unpacking or conversion
+is needed. Under `roms/`, the scanner searches `amiga/`, `amiga600/`,
+`amiga1200/` and `amigacd32/` recursively. It also recognizes `amiga500/`,
+`amigawhdload/`, `Commodore Amiga/` and `whdload/`, regardless of case.
+All appear under **Commodore Amiga**. Wait for the startup scan or choose
+**Settings → ROM / Metadata → Scan ROM folders**. If you saved a platform
+filter, check **Enabled Platforms**.
 
-Use your own games and Kickstart ROMs; RetroAssembly supplies neither.
-Nostalgist runs PUAE in the browser using pinned, integrity-checked runtime
-assets from the CDN. Indexing a file does not guarantee it will boot.
+Use your own games and firmware. Nostalgist runs PUAE in the browser using
+pinned, integrity-checked CDN assets. Indexing does not guarantee a game boots.
+Uploads (including Workers) still accept only `.adf`, `.zip` and `.lha`;
+the additional standalone extensions and playlists below are for Node mounts.
 
-- **Floppy:** Open a complete raw `.adf` (usually 880 or 1,760 KiB) or a UAE
-  extended ADF.
-- **Multiple floppies (Node mounts only):** Create a UTF-8 `.m3u` (up to
-  64 KiB) listing **two to eight distinct ADFs** in play order, one relative
-  path per line, e.g. `Disk 1.adf` then `Parts/Disk 2.adf`. Match case exactly.
-  Use only files in the playlist folder or its subfolders; no URLs, `..`,
-  symlinks, archives or nested playlists. Start the playlist, not an individual
-  disk. When prompted, pause, choose the disk number under **Change disc**,
-  then select **Resume**. Playlist disks are write-protected. There is no
-  automatic grouping or playlist support for uploads or Workers.
-- **WHDLoad:** Keep one **installed** game per `.zip` or `.lha`, with one
-  `.slave` and its required data, not just an installer. The browser checks
-  and unpacks the archive in memory (up to 128 MiB each for the archive and
-  its expanded contents, 4,096 entries). The server never extracts or rewrites it.
+#### Single games and archives
+
+- **Floppies:** Keep loose disks or one disk per ZIP. A TOSEC-tagged file such
+  as `amiga600/Polar Signal (1992)(Demo Studio)[cr Group].zip` displays as
+  **Polar Signal** without renaming it. Use a complete raw or UAE extended
+  `.adf`, gzip-compressed ADF (`.adz`) or complete, unencrypted 80-cylinder
+  `.dms` (stored mode tested). The limit is 11 MiB per disk, including after
+  decompression. `.ipf` is indexed but cannot play: this core lacks CAPSIMG.
+- **WHDLoad:** A `.lha` or a ZIP containing a `.slave` is treated as an
+  installation, not a floppy. It needs one **installed** game with one `.slave`
+  and its required data, not just an installer.
+- **Hardfiles:** `.hdf` and gzip-compressed `.hdz` need one OFS/FFS volume
+  (direct or in a single RDB partition), 512-byte blocks and at most 128 MiB
+  before and after decompression. The browser copies files to a temporary
+  `DH0:` to boot `S/Startup-Sequence`. Without that file it looks for one
+  installed WHDLoad game. Amiga Test Kit booted via `DH0:` from a zipped OFS
+  HDF and an HDZ. This is not raw hard-disk emulation or RTG support.
+- **CD32:** Only under `amigacd32/`, use a single ISO 9660 `.iso` or compatible
+  CD `.chd` (v5), up to 768 MiB. Leave both model and Kickstart on `auto`.
+  Both CD32 ROMs below are required; there is no AROS fallback. Detection and
+  the missing-firmware warning were tested, not a boot with the real ROM pair.
+  No CUE/BIN track assembly or optical playlists.
+
+The browser unpacks unencrypted ZIP/LHA archives in memory (128 MiB each for
+the archive and total expanded contents, up to 4,096 entries). A ZIP without
+a `.slave` must contain exactly one supported image; the browser won't guess
+between images or open nested archives. The server sends the ZIP unchanged.
+
+**If converting:** Update each affected M3U line to the exact `.adz` path and
+case. Keep ZIP backups outside scanned roots. For CD32, use `chdman createcd`
+to make a standalone CHD v5, not a renamed ZIP or hard-disk CHD. The pinned
+reader supports `chdman` 0.289's default CD codecs (`cdlz`, `cdzl`, `cdfl`).
+A generated disc passed preflight; CD32 boot remains unverified.
+
+#### ES-DE floppy sets (Node mounts only)
+
+An existing `amiga1200/Orbit.m3u/Orbit.m3u` is a playlist **file** inside a
+same-named **folder**. Its lines set the play order. For example:
+
+```text
+./Orbit (1992)(Demo Studio)(Disk 1 of 2)[cr Group].zip
+Parts/Orbit (1992)(Demo Studio)(Disk 2 of 2).adz
+```
+
+- **With a playlist:** UTF-8 `.m3u` files up to 64 KiB can mix **2–20 distinct
+  floppies** (ADF, ADZ, DMS or one floppy per ZIP). Match case exactly and use
+  relative paths in the same folder or below it. One leading `./`, blank lines,
+  `#` comments and an initial BOM are allowed. No URLs, `..`, backslashes,
+  percent escapes, symlinks or nested playlists.
+- **Without a playlist:** Only a `.m3u` folder can produce a virtual playlist.
+  Its disks must form one complete numbered set, e.g. `Relay (Disk 1 of 2).zip`
+  and `Relay (Disk 2 of 2).zip`. `Disc` also works. Titles and other tags must
+  match, with the same total (2–20) and each number present once. Subfolders,
+  links, other recognized media or any real playlist, even an invalid one,
+  prevent inference. Nothing is written to the folder.
+
+A valid same-named or inferred playlist replaces just its members in browsing,
+search and counts. Loose playlists leave individual cards visible. Disk IDs,
+metadata, favorites, collections, history and saves remain separate. Start the
+playlist to load all disks before boot. When prompted, **Pause → Change disc**
+to select a disk for `DF0:`, then **Resume**. Playlist disks are write-protected.
+
+#### Model, controls and Kickstart
 
 In **Settings → Emulating**, select **Commodore Amiga** under **Emulation for**.
-The default model is `A1200`. Leave **RetroPad** on `mouse` for mouse and
-keyboard input or select `joystick` to use the player-one mappings. **Pause**
-opens the overlay (`Esc` or `L1 + R1` by default). Change keyboard and gamepad
-bindings in **Settings → Inputs**. **Restart** resets the emulated Amiga.
+Leave **Amiga** and **Kickstart ROM** on `auto` for these defaults:
 
-For **Kickstart ROM**, `auto` uses a compatible, checksum-verified ROM or
-falls back to built-in AROS. Choose `aros` to force AROS. Choosing a specific
-ROM blocks launch if it is missing or incompatible with the model. A WHDLoad
-slave can still require its own Kickstart even when using AROS.
+- `amigacd32/`: Only optical images use CD32 emulation and require both
+  verified CD32 ROMs. Non-optical games here use A1200, not CD32.
+- Elsewhere: `amiga1200/` or an AGA/A1200 tag selects A1200. Otherwise,
+  `amiga600/` or an A600 tag selects A600. With neither hint, floppies use
+  A500; hardfiles and WHDLoad use A1200.
+
+For Amiga computers, `auto` uses a compatible, checksum-verified Kickstart or
+falls back to built-in AROS. Choose `aros` to force AROS. A specific Kickstart
+guides automatic model selection and blocks launch if missing or incompatible.
+A WHDLoad slave can still require its own Kickstart.
+
+Leave **RetroPad** on `mouse` for mouse and keyboard or choose `joystick` for
+player-one mappings. Configure bindings in **Settings → Inputs**. **Pause**
+opens the overlay (`Esc` or `L1 + R1` by default); **Restart** resets the Amiga.
+Amiga Test Kit responded to `F4` on the A500, A600 and A1200 models.
 
 Put the matching ROM in the read-only BIOS tree under either name below.
 Mounted names are case-insensitive; BIOS uploads use the exact PUAE name.
 Rescan and reload after changing mounted files. Check scan warnings for MD5
 mismatches. Encrypted ROMs and `rom.key` are not supported.
 
-| PUAE name         | Mounted Amiga Forever alias | Required MD5                       |
-| ----------------- | --------------------------- | ---------------------------------- |
-| `kick33180.A500`  | `amiga-os-120.rom`          | `85ad74194e87c08904327de1a9443b7a` |
-| `kick34005.A500`  | `amiga-os-130.rom`          | `82a21c1890cae844b3df741f2762d48d` |
-| `kick37175.A500`  | `amiga-os-204.rom`          | `dc10d7bdd1b6f450773dfb558477c230` |
-| `kick40063.A600`  | `amiga-os-310-a600.rom`     | `e40a5dfb3d017ba8779faba30cbd1c8e` |
-| `kick39106.A1200` | `amiga-os-300-a1200.rom`    | `b7cc148386aa631136f510cd29e42fc3` |
-| `kick40068.A1200` | `amiga-os-310-a1200.rom`    | `646773759326fbac3b2311fd8c8793ee` |
-| `kick40068.A4000` | `amiga-os-310-a4000.rom`    | `9bdedde6a4f33555b4a270c8ca53297d` |
+| PUAE name            | Mounted Amiga Forever alias | Required MD5                       |
+| -------------------- | --------------------------- | ---------------------------------- |
+| `kick33180.A500`     | `amiga-os-120.rom`          | `85ad74194e87c08904327de1a9443b7a` |
+| `kick34005.A500`     | `amiga-os-130.rom`          | `82a21c1890cae844b3df741f2762d48d` |
+| `kick37175.A500`     | `amiga-os-204.rom`          | `dc10d7bdd1b6f450773dfb558477c230` |
+| `kick40063.A600`     | `amiga-os-310-a600.rom`     | `e40a5dfb3d017ba8779faba30cbd1c8e` |
+| `kick39106.A1200`    | `amiga-os-300-a1200.rom`    | `b7cc148386aa631136f510cd29e42fc3` |
+| `kick40068.A1200`    | `amiga-os-310-a1200.rom`    | `646773759326fbac3b2311fd8c8793ee` |
+| `kick40068.A4000`    | `amiga-os-310-a4000.rom`    | `9bdedde6a4f33555b4a270c8ca53297d` |
+| `kick40060.CD32`     | `amiga-os-310-cd32.rom`     | `5f8924d013dd57a89cf349f4cdedc6b1` |
+| `kick40060.CD32.ext` | `amiga-os-310-cd32-ext.rom` | `bb72565701b1b6faece07d68ea5da639` |
 
 **WHDLoad versions:** With built-in AROS, check the version the `.slave` requires:
 
@@ -110,18 +171,19 @@ For an override, put your own Amiga executable named `WHDLoad` (no extension,
 up to 2 MiB) in the mounted BIOS tree, then rescan and reload. When booting
 with Kickstart instead of AROS, the mounted executable takes precedence.
 
-WHDLoad uses temporary browser drives for the game (`DH0:`), helper
-(`WHDLoad:`) and saves (`WHDSaves:`). Disk writes and WHDLoad save files
-disappear on exit. Where available, **Save State** stores a private emulator
-snapshot, not a copy of those writes. Playlist snapshots are tied to the disk
-number and playlist revision. Rewind and run-ahead are disabled.
+**Saving:** Disk writes, including changes to `DH0:` and WHDLoad files in
+`WHDSaves:`, disappear on exit. **Save State** and **Save & Exit** store private
+emulator snapshots, not copies of those writes. **Continue** restores the
+selected disk on the same playlist revision, tested through disk 20 on a
+synthetic set. Changing a member or the playlist can invalidate old snapshots.
+Rewind and run-ahead are disabled.
 
-**Missing title or cover?** Identification records an MD5 for a standalone ADF
-or just the filename for an archive or playlist. The installed msleuth provider
-does not support automatic Amiga matching. On the game page, use **Find match**
-to search the separate Libretro catalog. Choose **Use full match** for metadata
-or **Use cover only** to keep your details. **Retry cover art** checks again
-for the selected title.
+**Missing title or cover?** Only standalone ADFs get a content MD5. Archives,
+ADZ/DMS, hardfiles, optical images and playlists use filename-only identification.
+The installed msleuth provider doesn't support automatic Amiga matching.
+Use **Find match** on the game page. `amigacd32/` uses the separate Libretro
+CD32 catalog and artwork; other Amiga folders use the computer catalog.
+Choose **Use full match** for metadata or **Use cover only** to keep your details.
 
 ## Data, scans, and privacy
 
@@ -189,10 +251,12 @@ accounts in the browser, a game already running cannot sync to the new account.
 Authenticated API endpoints (prefix these paths with `BASE_URL` on subpath deployments):
 
 - `GET /api/v1/roms` and `GET /api/v1/roms/:id`: visible games/details.
-- `GET /api/v1/roms/:id/content`: original ROM bytes.
+- `GET /api/v1/roms/:id/content`: original ROM bytes, or generated M3U text
+  for an inferred Amiga set.
 - `GET /api/v1/roms/:id/discs/:disc?revision=…`: a visible, indexed playlist
-  member by one-based number. The server checks the playlist and disk revisions,
-  not a client-supplied path. Rescan and reload if either file changes.
+  member by one-based number, including original ZIP bytes. The server checks
+  the playlist and disk revisions, not a client-supplied path. Rescan and
+  reload if either changes.
 - `DELETE /api/v1/roms/:id` and `DELETE /api/v1/roms?ids=…`: delete editable
   uploads only. A visible mounted ROM returns `403`, and the entire batch is
   rejected before any ROM or launch record is deleted.
@@ -203,9 +267,9 @@ Authenticated API endpoints (prefix these paths with `BASE_URL` on subpath deplo
   effective `automaticMetadataEnabled`, `platforms: [{ platform, indexed,
   unsupported }]`, and metadata job progress (`running`, `operation`,
   `processed`, `total`, `errors`, timestamps, optional error). Counts come only
-  from available, non-hidden indexed rows across all platforms; saved enabled
-  platform choices do not filter these counts. Unsupported counts are not an
-  emulator-readiness claim. This endpoint never walks or hashes source files.
+  from available, non-hidden games across all platforms, counting grouped Amiga
+  sets once. Saved platform choices do not filter them. Unsupported counts do
+  not predict playability. This endpoint never walks or hashes source files.
 - `PATCH /api/v1/mounted-library`: JSON `{ "automaticMetadata": false,
   "scanIntervalSeconds": 0 }` (either field may be omitted). Settings are
   application-wide and persist in SQLite across restarts. Scan intervals are
@@ -219,24 +283,25 @@ Authenticated API endpoints (prefix these paths with `BASE_URL` on subpath deplo
   and indexed availability without exposing mount paths or reading ROMs.
 - `POST /api/v1/mounted-library/hidden/:id/restore`: administrator-only restore
   of a hidden game whose source still matches the saved index. This checks
-  one source without writing files or reading ROM bytes. Returns `404` for
-  non-hidden/non-mounted or unknown IDs, `409` for unavailable or changed index
-  entries or an unscanned replacement, and `503` if the source cannot be opened
-  safely. Failed checks do not change the row.
+  the source and any playlist members without writing files or reading ROM
+  bytes. Returns `404` for non-hidden/non-mounted or unknown IDs, `409` for
+  unavailable or changed index entries or an unscanned replacement, and `503`
+  if the source cannot be opened safely. Failed checks do not change the row.
 - `POST /api/v1/mounted-library/metadata`: JSON `{ "platform": "nes",
-  "retryArtwork": false }` (both optional). Explicitly re-identify all available
-  non-manual rows, including earlier misses and filename-only matches, using
+  "retryArtwork": false }` (both optional). Explicitly re-identify browsable
+  non-manual games, including earlier misses and filename-only matches, using
   cached hashes for unchanged revisions. `retryArtwork` intentionally retries
   earlier artwork misses/errors; otherwise those negative results remain cached.
 - `POST /api/v1/mounted-library/artwork`: JSON `{ "platform": "nes" }` (optional
-  scope) retries artwork independently, without walking, hashing or requesting
-  ROM identification again. Existing cached/custom art and manual rows remain
+  scope) retries artwork without a full scan, hashing or requesting ROM
+  identification again. Existing cached/custom art and manual rows remain
   untouched. Metadata/artwork jobs coalesce while one runs and return status
   immediately; poll GET for progress. Client-supplied filesystem paths and
   provider URLs are not accepted.
 - `POST /api/v1/roms/:id/identify`: retry/match with JSON `{ "name": "Game name" }`,
   or a `launchboxId`/`libretroId`. This remains the legacy single-result msleuth
-  endpoint; provider failures are persisted and retryable.
+  endpoint; provider failures are persisted and retryable. CD32 returns `422`;
+  use the catalog match endpoint instead.
 - `GET /api/v1/roms/:id/match?query=...`: search the game's platform catalog for
   up to 12 candidates. An empty list is a successful search with no matches;
   an unavailable provider is `502`. PC Engine CD and SuperGrafx folder aliases
@@ -289,10 +354,10 @@ files over 32 MiB. Synthetic fixtures prove byte routing only, never firmware
 validity. Uploaded BIOS remains a fallback when a mounted match is unavailable
 or the feature is disabled.
 
-Supported standalone extensions follow the upstream platform lists, with
-compatible PlayStation PBP additionally supported on Node mounts. Mounted
-`.m3u` playlists accept only CHDs for PlayStation or ADFs for Amiga.
-CUE/BIN disc sets, ISO, M3U8 and mixed-format playlists are not playable.
+Node mounts additionally recognize compatible PlayStation PBP and the
+[Amiga formats above](#commodore-amiga-experimental). Mounted `.m3u` playlists
+accept 2–8 CHDs for PlayStation or 2–20 floppies for Amiga. ISO is limited
+to standalone CD32 images. CUE/BIN sets and M3U8 are not playable.
 The scanner shows why a recognized format or playlist is unsupported; it
 never converts source files.
 After an upgrade, run **Scan ROM folders** to refresh compatibility for
@@ -379,7 +444,7 @@ a collection or deleting the collection does not change the ROM or its files.
 On supported platforms, the installed msleuth SDK tries platform-scoped
 Libretro MD5 matching followed by ROM-name, No-Intro/GoodTools-aware filename,
 and LaunchBox alternate-name matching. Normal cartridge files are hashed in
-bounded chunks. For ZIPs other than arcade sets and Amiga installations, a
+bounded chunks. For ZIPs other than arcade sets and Amiga archives, a
 random-access reader hashes only one safe, system-eligible payload, never compressed
 archive bytes or an arbitrary first entry. The payload's basename is the first
 filename fallback after content MD5; the archive basename is tried only when
@@ -409,7 +474,8 @@ confidence. Precise Libretro identity is retained even when a canonical base-gam
 name supplies artwork. Provider outcomes (`matched`, `no-match`, `error`) and
 metadata/artwork timestamps persist separately. Cached negative outcomes and
 unchanged hashes survive restart and explicit metadata refresh. Browsing,
-settings counts and artwork-only retries do not walk or rehash disks. A successful
+settings counts and artwork-only retries do not rescan the library or rehash
+disks. Inferred playlists are rechecked against their folders on use. A successful
 source rescan invalidates hashes only for changed fingerprints, including when
 manual metadata itself is retained. Manual metadata, custom art, hidden flags,
 ROM IDs, favorites, history and state associations are not replaced by bulk jobs.

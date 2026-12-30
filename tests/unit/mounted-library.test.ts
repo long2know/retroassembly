@@ -17,6 +17,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { gzipSync } from 'node:zlib'
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
@@ -29,6 +30,7 @@ import { inGameSaveAccountHeader, inGameSaveSize } from '#@/constants/in-game-sa
 import { getMountedFormat, mountedPlaylistMaxBytes, resolveMountedPlatform } from '#@/constants/mounted-library.ts'
 import { platformMap } from '#@/constants/platform.ts'
 import { getRomPlayback } from '#@/controllers/preference/rom-core-preference.ts'
+import { getRoms } from '#@/controllers/roms/get-roms.ts'
 import {
   favoriteTable,
   inGameSaveTable,
@@ -62,13 +64,14 @@ import { cacheMountedCover, enrichMountedRom, getMountedCoverUrl } from '#@/util
 import { requireRom } from '#@/utils/server/rom-access.ts'
 import { createFilesystemStorage, createStorage } from '#@/utils/server/storage.ts'
 import { createSupabase } from '#@/utils/server/supabase.ts'
-import { syntheticCover } from '../e2e/fixtures/synthetic-catalog.ts'
+import { syntheticCatalog, syntheticCover } from '../e2e/fixtures/synthetic-catalog.ts'
 import { createSyntheticBatteryNesRom, createSyntheticNesRom } from '../e2e/fixtures/synthetic-nes.ts'
 import { createSyntheticPsxPbp } from '../e2e/fixtures/synthetic-psx.ts'
 
 const playlistBinding = z.object({ disc: z.number(), revision: z.string() })
 const playlistResponse = z.object({
   discs: z.array(z.object({ path: z.string(), revision: z.string() })),
+  inferred: z.boolean().optional(),
   revision: z.string(),
 })
 
@@ -117,6 +120,7 @@ function createFixtureApp(library: ReturnType<typeof createDrizzle>['library']) 
   app.get('/api/v1/fixture/playback/:id', async (c) =>
     c.json(await getRomPlayback(await requireRom(c.req.param('id')))),
   )
+  app.get('/api/v1/fixture/favorites', async (c) => c.json(await getRoms({ favorite: true })))
   app.route('', api)
   return app
 }
@@ -689,6 +693,139 @@ await describe('mounted shared library', async () => {
     const response = await expectStatus(f.request(`/roms/${installed.id}/content`, {}, 'bob'), 200)
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), zip)
     assert.deepEqual(await sourceSnapshot(f.roms), before)
+  })
+
+  await it('keeps four Amiga system paths distinct and recognizes additional media on mounts only', async (t) => {
+    const systems = ['amiga', 'AMIGA600', 'Amiga1200', 'AmigaCD32']
+    const same = 'Nested/Series/Signal.adf'
+    const media = [
+      'amiga/1.adz',
+      'amiga/2.DMS',
+      'AMIGA600/3.hdf',
+      'Amiga1200/4.HDZ',
+      'AmigaCD32/5.iso',
+      'AmigaCD32/Nested/6.CHD',
+    ]
+    const f = await fixture(t, {
+      ...Object.fromEntries(systems.map((system) => [`roms/${system}/${same}`, system])),
+      ...Object.fromEntries(media.map((relative) => [`roms/${relative}`, relative])),
+      'roms/amiga/Needs CAPS.ipf': 'preservation format',
+      'roms/amiga/Not CD32.iso': 'outside CD32',
+      'roms/Amiga600/Not CD32.chd': 'outside CD32',
+      'roms/nes/Ignore.adz': 'unrelated',
+      'roms/psx/Ignore.hdf': 'unrelated',
+      'roms/snes/Ignore.ipf': 'unrelated',
+    })
+    const before = await sourceSnapshot(f.roms)
+    const { roms } = await f.list()
+    assert.deepEqual(f.mounted.getStatus().platforms, [{ indexed: 13, platform: 'amiga', unsupported: 3 }])
+    const copies = roms.filter(({ fileName }) => fileName === same)
+    assert.equal(new Set(copies.map(({ id }) => id)).size, 4)
+    for (const system of systems) {
+      const copy = copies.find(({ mountedSource }) => mountedSource?.path === `${system}/${same}`)
+      assert.ok(copy)
+      const content = await expectStatus(f.request(`/roms/${copy.id}/content`), 200)
+      assert.equal(await content.text(), system)
+    }
+    const rows = f.library.select().from(romTable).all()
+    for (const relative of media) {
+      const row = rows.find(({ mountedSource }) => mountedSource?.path === relative)
+      assert.ok(row?.mountedSource)
+      assert.equal(row.mountedSource.unsupportedReason, undefined, relative)
+      const identification = await getMountedIdentification(row, f.configuration.roms)
+      assert.equal(identification.mode, 'name-only', relative)
+      assert.equal(identification.md5, undefined)
+      const content = await expectStatus(f.request(`/roms/${row.id}/content`), 200)
+      assert.equal(await content.text(), relative)
+    }
+    const ipf = roms.find(({ fileName }) => fileName.endsWith('.ipf'))
+    assert.ok(ipf)
+    assert.match(ipf.mountedSource?.unsupportedReason || '', /CAPSIMG/u)
+    const launch = new FormData()
+    launch.set('core', 'puae')
+    launch.set('rom', ipf.id)
+    await expectStatus(f.request('/launch_records', { body: launch, method: 'POST' }), 422)
+    process.env.RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY = 'false'
+    for (const extension of ['.adz', '.dms', '.hdf', '.hdz', '.iso', '.chd', '.ipf']) {
+      const form = new FormData()
+      form.set('file', new File(['upload'], `Signal${extension}`))
+      form.set('platform', 'amiga')
+      const response = await expectStatus(f.request('/roms', { body: form, method: 'POST' }), 400)
+      assert.deepEqual(await response.json(), {
+        message: `File extension ${extension} is not supported for platform amiga`,
+      })
+    }
+    assert.deepEqual(await sourceSnapshot(f.roms), before)
+  })
+
+  await it('separates CD32 catalog candidates and cover retries from the Amiga computer catalog', async (t) => {
+    const f = await fixture(t, {
+      'roms/amiga/Private/Signal.adf': 'Amiga computer',
+      'roms/AMIGACD32/Private/Signal.iso': 'CD32 disc',
+    })
+    enableFixtureMetadata(f)
+    const rows = f.library.select().from(romTable).all()
+    const cd = rows.find(({ fileName }) => fileName.endsWith('.iso'))
+    const computer = rows.find(({ fileName }) => fileName.endsWith('.adf'))
+    assert.ok(cd && computer)
+    const requests: string[] = []
+    t.mock.method(globalThis, 'fetch', (input: Parameters<typeof fetch>[0]) => {
+      const url = getFetchUrl(input)
+      requests.push(decodeURIComponent(url.href))
+      if (url.origin === 'https://raw.githubusercontent.com') {
+        return Promise.resolve(
+          new Response(syntheticCatalog('nes'), { headers: { 'Content-Type': 'application/octet-stream' } }),
+        )
+      }
+      if (url.origin === 'https://cdn.jsdelivr.net') {
+        return Promise.resolve(new Response(syntheticCover(), { headers: { 'Content-Type': 'image/png' } }))
+      }
+      return Promise.resolve(new Response(null, { status: 404 }))
+    })
+    const enriched = await enrichMountedRom(f.library, cd, { root: f.configuration.roms })
+    assert.equal(enriched.mountedSource?.identification?.mode, 'name-only')
+    assert.equal(enriched.gameName, null)
+    assert.deepEqual(requests, [])
+    const search = z.object({
+      candidates: z.array(z.object({ id: z.string(), name: z.string() })),
+      snapshot: z.string(),
+    })
+    async function lookup(id: string) {
+      return search.parse(await savedJson(f.request(`/roms/${id}/match?query=lantern`)))
+    }
+    const computerMatch = await lookup(computer.id)
+    const cdMatch = await lookup(cd.id)
+    const matchUrl = `/roms/${cd.id}/match`
+    const choice = cdMatch.candidates[0]
+    assert.equal(choice.name, computerMatch.candidates[0].name)
+    assert.notEqual(choice.id, computerMatch.candidates[0].id)
+    function apply(candidateId: string) {
+      return f.request(matchUrl, {
+        body: JSON.stringify({ candidateId, snapshot: cdMatch.snapshot }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+      })
+    }
+    await expectStatus(apply(computerMatch.candidates[0].id), 409)
+    assert.deepEqual(await savedJson(apply(choice.id)), { artwork: 'ready' })
+    assert.deepEqual(await savedJson(f.request(`/roms/${cd.id}/retry-artwork`, { method: 'POST' })), {
+      artwork: 'ready',
+    })
+    const database =
+      'https://raw.githubusercontent.com/libretro/libretro-database/90601bff67dba7057381292f17e08ed2cecbd6dc/rdb/'
+    const covers = [
+      `https://thumbnails.libretro.com/Commodore - CD32/Named_Boxarts/${choice.name}.png`,
+      `https://cdn.jsdelivr.net/gh/libretro-thumbnails/Commodore_-_CD32@f74ad0dc36be5883f60573fad3bd6254dc1241df/Named_Boxarts/${choice.name}.png`,
+    ]
+    assert.deepEqual(requests, [
+      `${database}Commodore - Amiga.rdb`,
+      `${database}Commodore - CD32.rdb`,
+      ...covers,
+      ...covers,
+    ])
+    const matched = f.library.select().from(romTable).where(eq(romTable.id, cd.id)).get()
+    assert.equal(matched?.mountedSource?.catalogMatch?.id, choice.id)
+    assert.equal(matched?.platform, 'amiga')
   })
 
   await it('reconciles idempotently, invalidates same-path replacements, and preserves rows after incomplete scans', async (t) => {
@@ -1291,6 +1428,28 @@ await describe('mounted shared library', async () => {
       await expectStatus(f.request(`/files/${encodeURIComponent(getMountedFileId('bios', name))}`), 404)
     }
     assert.deepEqual(await sourceSnapshot(f.bios), before)
+  })
+
+  await it('verifies the two Amiga Forever CD32 firmware aliases independently', async (t) => {
+    const aliases = [
+      ['Kickstart/AMIGA-OS-310-CD32.ROM', 'kick40060.CD32'],
+      ['Kickstart/amiga-os-310-cd32-ext.rom', 'kick40060.CD32.ext'],
+    ]
+    const f = await fixture(t, Object.fromEntries(aliases.map(([path, name]) => [`bios/${path}`, name])))
+    assert.deepEqual(f.mounted.getBioses('amiga'), [])
+    for (const [relative, name] of aliases) {
+      assert.ok(f.mounted.getStatus().warnings.some((warning) => warning.includes(relative) && warning.includes(name)))
+      const requirement = platformMap.amiga.bioses?.find((entry) => entry.name === name)
+      assert.ok(requirement?.md5)
+      t.mock.property(requirement, 'md5', createHash('md5').update(name).digest('hex'))
+    }
+    await f.mounted.scan()
+    for (const [relative, name] of aliases) {
+      const fileId = getMountedFileId('bios', relative)
+      assert.equal(f.mounted.getBioses('amiga').find((entry) => entry.fileId === fileId)?.fileName, name)
+      const response = await expectStatus(f.request(`/files/${encodeURIComponent(fileId)}`, {}, 'bob'), 200)
+      assert.equal(await response.text(), name)
+    }
   })
 
   await it('serves only the declared nested WHDLoad executable by opaque BIOS ID', async (t) => {
@@ -2029,7 +2188,326 @@ await describe('mounted shared library', async () => {
     assert.equal(signal.aborted, true)
   })
 
-  await it('accepts only explicit lists of two to eight distinct local ADFs on Amiga mounts', async (t) => {
+  await it('groups only listed ES-DE members, streams the original ZIP and ADZ, and retains private member activity', async (t) => {
+    const directory = 'Amiga600/Sets/Signal.m3u'
+    const manifest = './Parts/雪.ADZ\n./First.ZiP\nFinal.dms\n'
+    const zip = await createSyntheticZip({
+      '__MACOSX/._extra.adf': 'hidden',
+      'disk/First.AdF': 'first disk',
+      'readme.txt': 'synthetic fixture',
+    })
+    const adz = gzipSync('second disk')
+    const f = await fixture(t, {
+      [`roms/${directory}/First.ZiP`]: zip,
+      [`roms/${directory}/Parts/雪.ADZ`]: adz,
+      [`roms/${directory}/Final.dms`]: 'final disk',
+      [`roms/${directory}/Bonus.zip`]: 'not listed',
+    })
+    const initial = await f.list()
+    assert.equal(initial.pagination.total, 4)
+    const member = initial.roms.find(({ fileName }) => fileName.endsWith('First.ZiP'))
+    assert.ok(member?.mountedSource)
+    const patch = new FormData()
+    patch.set('gameName', 'Kept disk title')
+    await expectStatus(f.request(`/roms/${member.id}`, { body: patch, method: 'PATCH' }), 200)
+    const headers = { 'Content-Type': 'application/json' }
+    await expectStatus(
+      f.request('/favorites', { body: JSON.stringify({ romId: member.id }), headers, method: 'POST' }),
+      200,
+    )
+    const created = await expectStatus(
+      f.request('/collections', { body: JSON.stringify({ name: 'Disks' }), headers, method: 'POST' }),
+      201,
+    )
+    const collection = z.object({ id: z.string() }).parse(await created.json())
+    await expectStatus(f.request(`/collections/${collection.id}/roms/${member.id}`, { method: 'PUT' }), 200)
+    const launch = new FormData()
+    launch.set('core', 'puae')
+    launch.set('rom', member.id)
+    await expectStatus(f.request('/launch_records', { body: launch, method: 'POST' }), 200)
+    await expectStatus(f.request('/states', playlistSaveForm(member.id, 'manual', { core: 'puae' })), 200)
+    await writeFixture(f.roms, `${directory}/Signal.m3u`, manifest)
+    const before = await sourceSnapshot(f.roms)
+    const zipReads = new Set<string>()
+    trackFileHandles(t, function trackZipReads(handle, filename) {
+      const name = String(filename)
+      if (name.toLowerCase().endsWith('.zip')) {
+        const read = handle.read.bind(handle)
+        t.mock.method(handle, 'read', async function observe(...args: Parameters<typeof handle.read>) {
+          zipReads.add(path.basename(name))
+          return await read(...args)
+        })
+      }
+    })
+    const scanned = await f.mounted.scan()
+    assert.deepEqual([...zipReads], ['First.ZiP'])
+    zipReads.clear()
+    await f.mounted.scan()
+    assert.equal(zipReads.size, 0, 'unchanged archive directories are not re-read')
+    assert.deepEqual(scanned.platforms, [{ indexed: 2, platform: 'amiga', unsupported: 0 }])
+    const grouped = await f.list('bob')
+    assert.equal(grouped.pagination.total, 2)
+    assert.deepEqual(
+      grouped.roms.map(({ fileName }) => fileName),
+      ['Sets/Signal.m3u/Bonus.zip', 'Sets/Signal.m3u/Signal.m3u'],
+    )
+    const search = romListResponse.parse(await savedJson(f.request('/roms/search?platform=amiga&query=Signal')))
+    assert.deepEqual(search.roms.map(({ id }) => id).toSorted(), grouped.roms.map(({ id }) => id).toSorted())
+    const game = grouped.roms[1]
+    assert.ok(game.mountedSource?.playlist)
+    const { revision, discs } = game.mountedSource.playlist
+    assert.deepEqual(
+      discs.map(({ path }) => path),
+      ['Parts/雪.ADZ', 'First.ZiP', 'Final.dms'].map((name) => `${directory}/${name}`),
+    )
+    const descriptor = await expectStatus(f.request(`/roms/${game.id}/content`), 200)
+    assert.equal(await descriptor.text(), manifest)
+    for (const [index, bytes, extension] of [
+      [1, adz, 'ADZ'],
+      [2, zip, 'ZiP'],
+    ] as const) {
+      const response = await expectStatus(
+        f.request(`/roms/${game.id}/discs/${index}?revision=${revision}&path=Bonus.zip`, {}, 'bob'),
+        200,
+      )
+      assert.equal(response.headers.get('ETag'), `"${discs[index - 1].revision}"`)
+      assert.equal(response.headers.get('Content-Disposition'), `inline; filename="disc-${index}.${extension}"`)
+      assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array(bytes))
+    }
+    const original = romResponse.parse(await savedJson(f.request(`/roms/${member.id}`)))
+    assert.equal(original.gameName, 'Kept disk title')
+    assert.equal(original.fileId, member.fileId)
+    for (const user of ['alice', 'bob']) {
+      const favorites = romListResponse.parse(await savedJson(f.request('/fixture/favorites', {}, user)))
+      const history = z
+        .object({ roms: z.array(z.object({ id: z.string() })) })
+        .parse(await savedJson(f.request('/launch_records', {}, user)))
+      const lists = await savedJson(f.request(`/collections/for-rom/${member.id}`, {}, user))
+      assert.deepEqual(
+        favorites.roms.map(({ id }) => id),
+        user === 'alice' ? [member.id] : [],
+      )
+      assert.deepEqual(history.roms, user === 'alice' ? [{ id: member.id }] : [])
+      assert.deepEqual(lists, user === 'alice' ? [{ id: collection.id, includesGame: true, name: 'Disks' }] : [])
+      const playback = await f.playback(member.id, user)
+      assert.equal(Boolean(playback.state), user === 'alice')
+    }
+    await seedLegacyHiddenRom(f.library, game.id)
+    const hidden = await f.list()
+    assert.equal(hidden.pagination.total, 4)
+    assert.equal(f.mounted.getStatus().indexed, 4)
+    await expectStatus(f.request(`/mounted-library/hidden/${game.id}/restore`, { method: 'POST' }), 200)
+    assert.equal(f.mounted.getStatus().indexed, 2)
+    const second = `/roms/${game.id}/discs/2?revision=${revision}`
+    await seedLegacyHiddenRom(f.library, member.id)
+    await expectStatus(f.request(second), 404)
+    await expectStatus(f.request(`/mounted-library/hidden/${member.id}/restore`, { method: 'POST' }), 200)
+    assert.deepEqual(await sourceSnapshot(f.roms), before)
+    await writeFixture(
+      f.roms,
+      member.mountedSource.path,
+      await createSyntheticZip({ 'one.adf': 'one', 'two.adf': 'two' }),
+    )
+    await expectStatus(f.request(second), 409)
+    const changed = await f.mounted.scan()
+    assert.equal(changed.indexed, 5)
+    const invalid = romResponse.parse(await savedJson(f.request(`/roms/${game.id}`)))
+    assert.deepEqual(invalid.mountedSource?.playlistIssue, { code: 'Format', line: 2 })
+    const ungrouped = await f.list()
+    assert.equal(ungrouped.roms.find(({ id }) => id === member.id)?.gameName, 'Kept disk title')
+    await expectStatus(f.request(second), 404)
+  })
+
+  await it('infers a numeric ES-DE set without writing a descriptor and revalidates the entire set before use', async (t) => {
+    const directory = 'amiga1200/Nested/Relay.m3u'
+    const descriptor = `${directory}/Relay.m3u`
+    const names = Array.from(
+      { length: 10 },
+      (_, index) => `Relay (1991)(Studio)(Disk ${index + 1} of 10)[cr Group].zip`,
+    )
+    const files: Record<string, Uint8Array> = {}
+    for (const name of names) {
+      files[`roms/${directory}/${name}`] = await createSyntheticZip({ 'game.adf': name })
+    }
+    const f = await fixture(t, files)
+    const before = await sourceSnapshot(f.roms)
+    const initial = await f.list()
+    assert.equal(initial.pagination.total, 1)
+    const [game] = initial.roms
+    assert.equal(game.fileId, getMountedFileId('roms', descriptor))
+    assert.equal(game.fileName, 'Nested/Relay.m3u/Relay.m3u')
+    assert.ok(game.mountedSource?.playlist?.inferred)
+    const { discs, revision } = game.mountedSource.playlist
+    assert.deepEqual(
+      discs.map(({ path }) => path),
+      names.map((name) => `${directory}/${name}`),
+    )
+    const content = `/roms/${game.id}/content`
+    const disc = `/roms/${game.id}/discs/1?revision=${revision}`
+    const restore = `/mounted-library/hidden/${game.id}/restore`
+    const fileUrl = `/files/${encodeURIComponent(game.fileId)}`
+    const binding = { core: 'puae', disc: '10', revision }
+    for (const url of [content, fileUrl]) {
+      const response = await expectStatus(f.request(url, {}, 'bob'), 200)
+      assert.equal(response.headers.get('ETag'), `"${game.mountedSource.revision}"`)
+      assert.equal(await response.text(), `${names.join('\n')}\n`)
+    }
+    const response = await expectStatus(f.request(`/roms/${game.id}/discs/10?revision=${revision}`), 200)
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), files[`roms/${directory}/${names[9]}`])
+    await expectStatus(f.request('/states', playlistSaveForm(game.id, 'manual', binding)), 200)
+    const patch = new FormData()
+    patch.set('gameName', 'My Relay')
+    await expectStatus(f.request(`/roms/${game.id}`, { body: patch, method: 'PATCH' }), 200)
+    await f.mounted.scan()
+    const row = f.library.select().from(romTable).where(eq(romTable.id, game.id)).get()
+    assert.ok(row?.mountedSource)
+    assert.equal(row.mountedSource.playlist?.revision, revision)
+    const identity = await getMountedIdentification(row, f.configuration.roms)
+    assert.equal(identity.name, 'Relay.m3u')
+    assert.equal(identity.mode, 'name-only')
+    await seedLegacyHiddenRom(f.library, game.id)
+    const hidden = await f.list()
+    assert.equal(hidden.pagination.total, 10)
+    await expectStatus(f.request(content), 404)
+    await expectStatus(f.request(restore, { method: 'POST' }), 200)
+    assert.equal(f.mounted.getStatus().indexed, 1)
+    const member = f.library
+      .select()
+      .from(romTable)
+      .where(eq(romTable.fileId, getMountedFileId('roms', discs[9].path)))
+      .get()
+    assert.ok(member)
+    await seedLegacyHiddenRom(f.library, member.id)
+    await expectStatus(f.request(disc), 404)
+    await expectStatus(f.request(fileUrl), 404)
+    await expectStatus(f.request(`/mounted-library/hidden/${member.id}/restore`, { method: 'POST' }), 200)
+    assert.deepEqual(await sourceSnapshot(f.roms), before)
+    await writeFixture(f.roms, discs[9].path, await createSyntheticZip({ 'new.adf': 'replacement' }))
+    await expectStatus(f.request(disc), 409)
+    await expectStatus(f.request(content), 409)
+    await expectStatus(f.request('/states', playlistSaveForm(game.id, 'manual', binding)), 409)
+    await f.mounted.scan()
+    const {
+      roms: [updated],
+    } = await f.list()
+    assert.equal(updated.id, game.id)
+    assert.equal(updated.gameName, 'My Relay')
+    assert.ok(updated.mountedSource?.playlist)
+    assert.notEqual(updated.mountedSource.revision, game.mountedSource.revision)
+    assert.notEqual(updated.mountedSource.playlist.revision, revision)
+    const stale = await f.playback(game.id)
+    assert.equal(stale.state, undefined)
+    assert.equal(f.library.select().from(stateTable).all().length, 1)
+    await expectStatus(f.request(disc), 409)
+    const mounted = enableFixtureMetadata(f)
+    t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response(null, { status: 404 })))
+    const artwork = `/roms/${game.id}/retry-artwork`
+    assert.deepEqual(await savedJson(f.request(artwork, { method: 'POST' })), { artwork: 'missing' })
+    const extra = `${directory}/Extra.adf`
+    await writeFixture(f.roms, extra, 'another disk')
+    await expectStatus(f.request(content), 409)
+    await expectStatus(f.request(artwork, { method: 'POST' }), 409)
+    await seedLegacyHiddenRom(f.library, game.id)
+    await expectStatus(f.request(restore, { method: 'POST' }), 409)
+    await mounted.scan()
+    const added = await f.list()
+    assert.equal(added.pagination.total, 11)
+    await rm(path.join(f.roms, extra))
+    await mounted.scan()
+    await expectStatus(f.request(restore, { method: 'POST' }), 200)
+    await rm(path.join(f.roms, discs[9].path))
+    await expectStatus(f.request(content), 503)
+    await mounted.scan()
+    await expectStatus(f.request(content), 404)
+    const removed = await f.list()
+    assert.equal(removed.pagination.total, 9)
+    await writeFixture(f.roms, discs[9].path, files[`roms/${discs[9].path}`])
+    await mounted.scan()
+    await writeFixture(f.roms, descriptor, '../missing.adf')
+    await expectStatus(f.request(content), 409)
+    await mounted.scan()
+    const broken = await f.list()
+    assert.equal(broken.pagination.total, 11)
+    assert.deepEqual(broken.roms.find(({ id }) => id === game.id)?.mountedSource?.playlistIssue, {
+      code: 'Path',
+      line: 1,
+    })
+    const actual = `${names[9]}\n${names[0]}\n`
+    await writeFixture(f.roms, descriptor, actual)
+    await mounted.scan()
+    const explicit = await f.list()
+    assert.equal(explicit.pagination.total, 9)
+    const fixed = explicit.roms.find(({ id }) => id === game.id)
+    assert.equal(fixed?.gameName, 'My Relay')
+    assert.equal(fixed?.mountedSource?.playlist?.inferred, undefined)
+    assert.deepEqual(
+      fixed?.mountedSource?.playlist?.discs.map(({ path }) => path),
+      [discs[9].path, discs[0].path],
+    )
+    const actualContent = await expectStatus(f.request(content), 200)
+    assert.equal(await actualContent.text(), actual)
+  })
+
+  await it('leaves ambiguous, incomplete or unsafe Amiga folders independent and never groups loose manifests', async (t) => {
+    const files: Record<string, string | Uint8Array> = {}
+    const sets = {
+      'Blocked.m3u': ['Set (Disk 1 of 2).adf', 'Set (Disk 2 of 2).adf'],
+      'Duplicate.m3u': ['Set (Disk 1 of 2).adf', 'Set (Disk 1 of 2).adz'],
+      'Gap.m3u': ['Set (Disk 1 of 3).adf', 'Set (Disk 3 of 3).adf'],
+      'Many.m3u': Array.from({ length: 21 }, (_, index) => `Set (Disk ${index + 1} of 21).adf`),
+      'Mixed.m3u': ['Set (Disk 1 of 2).adf', 'Set (Disk 2 of 2).adf', 'Extra.hdf'],
+      Ordinary: ['Set (Disk 1 of 2).adf', 'Set (Disk 2 of 2).adf'],
+      'Titles.m3u': ['Set (Disk 1 of 2).adf', 'Other (Disk 2 of 2).adf'],
+      'Totals.m3u': ['Set (Disk 1 of 2).adf', 'Set (Disk 2 of 3).adf'],
+      'Unlabelled.m3u': ['Set 1.adf', 'Set 2.adf'],
+      'Versions.m3u': ['Set (Disk 1 of 2)[a].adf', 'Set (Disk 2 of 2)[b].adf'],
+    }
+    for (const [folder, names] of Object.entries(sets)) {
+      for (const name of names) {
+        files[`roms/amiga/${folder}/${name}`] = name
+      }
+    }
+    files['roms/amiga/Ordinary/Set.m3u'] = sets.Ordinary.join('\n')
+    const bad = {
+      CD: { 'Set.iso': 'data' },
+      Conflict: { 'DISK.adf/notes.txt': 'not a directory' },
+      Hardfile: { 'Set.hdf': 'data' },
+      Multiple: { 'Other.ADF': 'another disk' },
+      Nested: { 'Set.zip': 'data' },
+      Preservation: { 'Set.ipf': 'data' },
+      WHD: { 'Set.slave': 'loader' },
+    }
+    for (const [folder, entries] of Object.entries(bad)) {
+      const prefix = `roms/amiga/${folder}.m3u`
+      files[`${prefix}/First.adf`] = 'first'
+      files[`${prefix}/Mixed.zip`] = await createSyntheticZip({ 'Disk.adf': 'one', ...entries })
+      files[`${prefix}/${folder}.m3u`] = 'First.adf\nMixed.zip'
+    }
+    const unsafe = Buffer.from(await createSyntheticZip({ 'safe.adf': 'synthetic disk' }))
+    for (const offset of [unsafe.indexOf('safe.adf'), unsafe.lastIndexOf('safe.adf')]) {
+      assert.ok(offset >= 0)
+      unsafe.write('../x.adf', offset)
+    }
+    files['roms/amiga/Unsafe.m3u/First.adf'] = 'first'
+    files['roms/amiga/Unsafe.m3u/Mixed.zip'] = unsafe
+    files['roms/amiga/Unsafe.m3u/Unsafe.m3u'] = 'First.adf\nMixed.zip'
+    const f = await fixture(t, files)
+    await symlink(path.join(f.roms, 'amiga/Ordinary/Set.m3u'), path.join(f.roms, 'amiga/Blocked.m3u/Blocked.m3u'))
+    const stats = await f.mounted.scan()
+    assert.equal(stats.indexed, Object.keys(files).length)
+    assert.equal(stats.unsupported, Object.keys(bad).length + 1)
+    const { roms } = await f.list()
+    assert.deepEqual(
+      roms.filter(({ mountedSource }) => mountedSource?.playlist).map(({ fileName }) => fileName),
+      ['Ordinary/Set.m3u'],
+    )
+    for (const folder of [...Object.keys(bad), 'Unsafe']) {
+      const invalid = roms.find(({ fileName }) => fileName === `${folder}.m3u/${folder}.m3u`)
+      assert.deepEqual(invalid?.mountedSource?.playlistIssue, { code: 'Format', line: 2 })
+    }
+  })
+
+  await it('accepts two to twenty distinct local floppies in a mounted Amiga playlist', async (t) => {
     const invalid = {
       archive: ['Install.zip', 'Format'],
       case: ['Parts/1.adf', 'Missing'],
@@ -2040,9 +2518,10 @@ await describe('mounted shared library', async () => {
       linked: ['Link.adf', 'Missing'],
       nested: ['Valid.M3U', 'Format'],
       outside: ['../Elsewhere.adf', 'Path'],
+      prefixedOutside: ['./../Elsewhere.adf', 'Path'],
       url: ['https://fixture.invalid/File.adf', 'Path'],
     } as const
-    const disks = Array.from({ length: 9 }, (_, index) => `Parts/${index}.ADF`)
+    const disks = Array.from({ length: 21 }, (_, index) => `Parts/${index}.ADF`)
     const f = await fixture(t, {
       ...Object.fromEntries(disks.map((name) => [`roms/Amiga1200/Set/${name}`, name])),
       ...Object.fromEntries(
@@ -2053,7 +2532,7 @@ await describe('mounted shared library', async () => {
       'roms/Amiga1200/Set/Install.zip': 'intact ZIP',
       'roms/Amiga1200/Set/One.m3u': 'Parts/0.ADF',
       'roms/Amiga1200/Set/Too many.m3u': disks.join('\n'),
-      'roms/Amiga1200/Set/Valid.M3U': `\uFEFF#EXTM3U\r\n\r\n${disks.slice(0, 8).join('\r\n')}`,
+      'roms/Amiga1200/Set/Valid.M3U': `\uFEFF#EXTM3U\r\n\r\n${disks.slice(0, 20).join('\r\n')}`,
       'roms/ps1/Not ADF.m3u': 'First.adf\nSecond.adf',
     })
     const folder = path.join(f.roms, 'Amiga1200/Set')
@@ -2066,7 +2545,7 @@ await describe('mounted shared library', async () => {
     assert.ok(valid?.mountedSource?.playlist)
     assert.deepEqual(
       valid.mountedSource.playlist.discs.map(({ path }) => path),
-      disks.slice(0, 8).map((name) => `Amiga1200/Set/${name}`),
+      disks.slice(0, 20).map((name) => `Amiga1200/Set/${name}`),
     )
     const identity = await getMountedIdentification(valid, f.configuration.roms)
     assert.equal(identity.mode, 'name-only')
@@ -2092,7 +2571,7 @@ await describe('mounted shared library', async () => {
     assert.deepEqual(upgraded?.mountedSource?.playlist, valid.mountedSource.playlist)
     assert.equal(upgraded?.mountedSource?.unsupportedReason, undefined)
     assert.equal(rows.filter(({ mountedSource }) => mountedSource?.playlist).length, 1)
-    assert.equal(rows.filter(({ fileName }) => fileName.startsWith('Set/Parts/')).length, 9)
+    assert.equal(rows.filter(({ fileName }) => fileName.startsWith('Set/Parts/')).length, 21)
     for (const [name, [, code]] of Object.entries(invalid)) {
       const row = rows.find(({ fileName }) => fileName === `Set/${name}.m3u`)
       assert.ok(row?.mountedSource?.unsupportedReason, name)
@@ -2104,7 +2583,19 @@ await describe('mounted shared library', async () => {
     assert.ok(single)
     assert.match(single.mountedSource?.unsupportedReason || '', /at least two different ADF/u)
     const excess = rows.find(({ fileName }) => fileName === 'Set/Too many.m3u')
-    assert.match(excess?.mountedSource?.unsupportedReason || '', /at most 8 ADF/u)
+    assert.match(excess?.mountedSource?.unsupportedReason || '', /at most 20 ADF/u)
+    const { revision } = valid.mountedSource.playlist
+    const lastDisc = await expectStatus(f.request(`/roms/${valid.id}/discs/20?revision=${revision}`), 200)
+    assert.equal(await lastDisc.text(), disks[19])
+    await expectStatus(f.request(`/roms/${valid.id}/discs/21?revision=${revision}`), 400)
+    const lastSave = await savedJson(
+      f.request('/states', playlistSaveForm(valid.id, 'manual', { core: 'puae', disc: '20', revision })),
+    )
+    assert.deepEqual(z.object({ playlist: playlistBinding }).parse(lastSave).playlist, { disc: 20, revision })
+    await expectStatus(
+      f.request('/states', playlistSaveForm(valid.id, 'manual', { core: 'puae', disc: '21', revision })),
+      400,
+    )
     const psx = rows.find(({ platform }) => platform === 'psx')
     assert.match(psx?.mountedSource?.unsupportedReason || '', /only \.chd/u)
     await expectStatus(f.request('/states', playlistSaveForm(single.id, 'manual', { core: 'puae' })), 409)
@@ -2399,6 +2890,8 @@ await describe('mounted shared library', async () => {
       .digest('hex')
     const legacyDisc = await expectStatus(f.request(`/roms/${game.id}/discs/1?revision=${legacyRevision}`), 200)
     assert.equal(await legacyDisc.text(), 'first')
+    await expectStatus(f.request(`/roms/${game.id}/discs/9?revision=${revision}`), 400)
+    await expectStatus(f.request('/states', playlistSaveForm(game.id, 'manual', { disc: '9', revision })), 400)
     await expectStatus(
       f.request('/states', playlistSaveForm(game.id, 'manual', { core: 'puae', disc: '1', revision })),
       409,

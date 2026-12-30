@@ -1,58 +1,52 @@
 import { type FileEntry, Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js'
+import { ArchiveIndex, maxWHDArchiveSize } from '#@/utils/isomorphic/amiga-archive.ts'
 
-export const maxWHDArchiveSize = 128 * 1024 * 1024
-type DecodeLha = (archive: Uint8Array, output: Uint8Array) => Promise<void>
+export { ArchiveIndex, maxWHDArchiveSize }
+export type DecodeLha = (archive: Uint8Array, output: Uint8Array) => Promise<void>
 
-interface ArchiveEntry {
-  compressedSize: number
-  directory: boolean
-  filename: string
-  uncompressedSize: number
+export async function readPuaeBytes(response: Response, limit: number) {
+  if (!response.ok || !response.body) {
+    throw new Error('Amiga file is unavailable')
+  }
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body.cancel()
+    throw new RangeError('Amiga file exceeds size limit')
+  }
+  let size = 0
+  const stream = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength
+        if (size > limit) {
+          throw new RangeError('Amiga file exceeds size limit')
+        }
+        controller.enqueue(chunk)
+      },
+    }),
+  )
+  return new Uint8Array(await new Response(stream).arrayBuffer())
+}
+
+export async function inflatePuaeGzip(bytes: Uint8Array<ArrayBuffer>, maxSize: number) {
+  if (bytes.length < 18 || bytes.length > maxSize) {
+    throw new RangeError('Invalid compressed Amiga image size')
+  }
+  // DecompressionStream verifies gzip CRC32. ISIZE alone is not an output bound.
+  const size = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(bytes.length - 4, true)
+  if (!size || size > maxSize) {
+    throw new RangeError('Invalid expanded Amiga image size')
+  }
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+  const output = await readPuaeBytes(new Response(stream), size)
+  if (output.length !== size) {
+    throw new Error('Incomplete gzip image')
+  }
+  return output
 }
 
 function check(valid: boolean) {
   if (!valid) {
     throw new Error('Invalid WHDLoad archive')
-  }
-}
-
-class ArchiveIndex {
-  size = 0
-  private readonly entries = new Set<string>()
-  private readonly paths = new Map<string, string>()
-
-  add({ compressedSize: packed, directory, filename, uncompressedSize: size }: ArchiveEntry) {
-    this.size += size
-    check(
-      this.entries.size < 4096 &&
-        Number.isSafeInteger(this.size) &&
-        this.size <= maxWHDArchiveSize &&
-        packed >= 0 &&
-        size <= 1000 * Math.max(1, packed) &&
-        (!directory || !size),
-    )
-    const name = filename.replaceAll('\\', '/').replace(/^(?:\.\/)+/u, '')
-    const path = directory ? name.replace(/\/$/u, '') : name
-    const parts = path.split('/')
-    check(path.length <= 512 && parts.length <= 32 && !this.entries.has(path))
-    this.entries.add(path)
-    let prefix = ''
-    for (const [index, part] of parts.entries()) {
-      check(
-        Boolean(part) &&
-          part !== '.' &&
-          part !== '..' &&
-          !/[\p{Cc}\uFFFD:"|<>]|%[\da-f]{2}/iu.test(part) &&
-          !Object.hasOwn(Object.prototype, part),
-      )
-      const item = prefix + part
-      const key = item.normalize('NFC').toLowerCase()
-      prefix = directory || index < parts.length - 1 ? `${item}/` : item
-      // AmigaDOS is case-insensitive; include implicit folders and file/folder conflicts.
-      check(!this.paths.has(key) || this.paths.get(key) === prefix)
-      this.paths.set(key, prefix)
-    }
-    return path
   }
 }
 
@@ -73,7 +67,7 @@ async function readZip(archive: Uint8Array) {
         entries.push({ entry, name })
       }
     }
-    const files = new Map<string, Uint8Array>()
+    const files = new Map<string, Uint8Array<ArrayBuffer>>()
     for (const { entry, name } of entries) {
       // zip.js bounds output by the declared size while streaming, before writing.
       files.set(name, await entry.getData(new Uint8ArrayWriter()))

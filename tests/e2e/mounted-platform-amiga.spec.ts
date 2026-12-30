@@ -1,105 +1,43 @@
-import { hash, randomUUID } from 'node:crypto'
-import { expect, test, type Page } from '@playwright/test'
+import { hash } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import { expectAmigaColor, openMountedAmiga } from './fixtures/synthetic-amiga-browser.ts'
 import { syntheticAmigaMedia } from './fixtures/synthetic-amiga.ts'
-
-type AmigaMedia = (typeof syntheticAmigaMedia)[keyof typeof syntheticAmigaMedia]
-
-async function switchMissingKickstartToAros(page: Page, base: string, gameUrl: string) {
-  async function selectKickstart(name: string) {
-    const response = await page.request.post(`${base}/api/v1/preference`, {
-      data: { emulator: { core: { puae: { puae_kickstart: name, puae_model: 'A1200' } } } },
-    })
-    expect(response.ok(), await response.text()).toBe(true)
-  }
-
-  await selectKickstart('kick40068.A1200')
-  await page.goto(gameUrl)
-  await expect(page.getByRole('alert')).toContainText(/Kickstart kick40068\.A1200 is missing.*Amiga BIOS.*Settings/iu)
-  await expect(page.getByRole('button', { exact: true, name: 'Start' })).toHaveCount(0)
-  await expect(page.locator('#canvas')).not.toBeAttached()
-  const history = await page.request.get(`${base}/api/v1/launch_records`)
-  expect(history.status()).toBe(200)
-  expect(await history.json()).toMatchObject({ roms: [] })
-  await selectKickstart('aros')
-}
-
-async function openMountedAmiga(page: Page, media: AmigaMedia) {
-  const deployment = process.env.RETROASSEMBLY_MOUNTED_TEST_URL
-  test.skip(!deployment, 'Requires the mounted synthetic Amiga fixture')
-  const base = new URL(deployment || '').pathname.replace(/\/$/u, '')
-  const registration = await page.request.post(`${base}/api/v1/auth/register`, {
-    form: { password: `fixture-only-${randomUUID()}`, username: `amiga-${randomUUID().slice(0, 8)}` },
-  })
-  expect(registration.ok(), await registration.text()).toBe(true)
-  const listing = await page.request.get(`${base}/api/v1/roms/search?query=Signal`)
-  expect(listing.ok(), await listing.text()).toBe(true)
-  const { roms }: { roms: { fileId: string; fileName: string; id: string; platform: string }[] } = await listing.json()
-  const game = roms.find(({ fileName, platform }) => platform === 'amiga' && fileName === media.fileName)
-  if (!game) {
-    throw new Error(`Missing indexed Amiga media: ${media.fileName}`)
-  }
-
-  const expectedHash = hash('sha256', await media.create())
-  const download = await page.request.get(`${base}/api/v1/files/${encodeURIComponent(game.fileId)}`)
-  expect(download.status()).toBe(200)
-  expect(hash('sha256', await download.body())).toBe(expectedHash)
-  const gameUrl = `${base}/library/platform/amiga/rom/${encodeURIComponent(game.fileName)}?rom_id=${game.id}`
-  if (media === syntheticAmigaMedia.adf) {
-    await switchMissingKickstartToAros(page, base, gameUrl)
-  }
-  await page.goto(gameUrl)
-  return { contentUrl: `${base}/api/v1/roms/${game.id}/content`, expectedHash }
-}
-
-async function displayColors(page: Page) {
-  const bounds = await page.locator('#canvas').boundingBox()
-  if (!bounds) {
-    return []
-  }
-  const png = await page.screenshot({
-    clip: {
-      height: 1,
-      width: Math.floor(bounds.width / 2),
-      x: Math.floor(bounds.x + bounds.width / 4),
-      y: Math.floor(bounds.y + bounds.height / 2),
-    },
-  })
-  return await page.evaluate(
-    async (bytes) => {
-      const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
-      const { width } = image
-      const context = new OffscreenCanvas(width, 1).getContext('2d')
-      if (!context) {
-        throw new Error('Could not sample the Amiga display')
-      }
-      context.drawImage(image, 0, 0)
-      image.close()
-      // Convert three separate displayed pixels back to the Amiga's 12-bit RGB.
-      return [0, Math.floor(width / 2), width - 1].map((x) => {
-        const [red, green, blue] = context.getImageData(x, 0, 1, 1).data
-        return [red, green, blue].map((channel) => Math.round(channel / 17).toString(16)).join('')
-      })
-    },
-    [...png],
-  )
-}
 
 for (const { color, media } of [
   { color: '2bd', media: syntheticAmigaMedia.adf },
+  { color: '2ca', media: syntheticAmigaMedia.floppyZip },
+  { color: '69f', media: syntheticAmigaMedia.adz },
+  { color: '82e', media: syntheticAmigaMedia.dms },
   { color: 'ec3', media: syntheticAmigaMedia.zip },
   { color: 'b0b', media: syntheticAmigaMedia.lha },
 ]) {
   test(`boots mounted Amiga ${media.fileName} in the browser without a proprietary ROM`, async ({ page }) => {
-    const { contentUrl, expectedHash } = await openMountedAmiga(page, media)
+    const { base, contentUrl, expectedHash, game } = await openMountedAmiga(page, media)
+    if (media === syntheticAmigaMedia.floppyZip) {
+      expect(game.mountedSource.path).toBe(`amiga600/${media.fileName}`)
+      await expect(page.getByRole('heading', { exact: true, name: 'Polar Signal' })).toBeVisible()
+    }
     await page.getByRole('button', { exact: true, name: 'Start' }).click({ timeout: 60_000 })
-    await expect(page.locator('#canvas')).toHaveCSS('opacity', '1', { timeout: 90_000 })
-    await expect.poll(() => displayColors(page), { timeout: 60_000 }).toEqual([color, color, color])
+    await expectAmigaColor(page, color)
 
     const content = await page.request.get(contentUrl)
     expect(content.status()).toBe(200)
     expect(hash('sha256', await content.body())).toBe(expectedHash)
+    if (media === syntheticAmigaMedia.floppyZip) {
+      await page.goto(`${base}/library/platform/amiga`)
+      const polar = page.locator('main .game-entry').and(page.getByTitle(media.fileName, { exact: true }))
+      await expect(polar.getByText('Polar Signal', { exact: true })).toBeVisible()
+    }
   })
 }
+
+test('recognizes mounted amigacd32 optical media and requires both CD32 firmware files', async ({ page }) => {
+  const { game } = await openMountedAmiga(page, syntheticAmigaMedia.cd32)
+  expect(game.mountedSource.path).toBe('amigacd32/Phase Signal.iso')
+  await expect(page.getByRole('alert')).toContainText(/kick40060\.CD32\b.*kick40060\.CD32\.ext/iu)
+  await expect(page.getByRole('button', { exact: true, name: 'Start' })).toHaveCount(0)
+  await expect(page.locator('#canvas')).not.toBeAttached()
+})
 
 test('explains why a mounted WHDLoad installer with a slave but no game data cannot start', async ({ page }) => {
   await openMountedAmiga(page, syntheticAmigaMedia.installer)
