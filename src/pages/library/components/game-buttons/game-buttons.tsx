@@ -1,9 +1,10 @@
 import { Button, Callout, HoverCard } from '@radix-ui/themes'
 import { clsx } from 'clsx'
+import { attemptAsync } from 'es-toolkit'
 import { type MouseEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useRevalidator } from 'react-router'
-import { mountedPlaylistMaxDiscs } from '#@/constants/mounted-library.ts'
+import { mountedPlaylistFormats, mountedPlaylistMaxDiscs } from '#@/constants/mounted-library.ts'
 import { platformMap } from '#@/constants/platform.ts'
 import type { GameCorePreference } from '#@/controllers/preference/rom-core-preference.ts'
 import { useLaunchButton } from '#@/pages/library/atoms.ts'
@@ -12,6 +13,7 @@ import { useFocusIndicator } from '#@/pages/library/hooks/use-focus-indicator.ts
 import { usePreference } from '#@/pages/library/hooks/use-preference.ts'
 import { useRom } from '#@/pages/library/hooks/use-rom.ts'
 import { getFileUrl } from '#@/pages/library/utils/file.ts'
+import { PuaeBootError } from '#@/pages/library/utils/puae-media.ts'
 import { LaunchButton } from '../../platform/rom/components/launch-button.tsx'
 import { EmulatorPortal } from '../emulator-portal/emulator-portal.tsx'
 import { EmulatorSessionProvider } from '../emulator-portal/emulator-session-provider.tsx'
@@ -34,6 +36,7 @@ export function GameButtons({ gameCorePreference }: Readonly<{ gameCorePreferenc
 
   if (rom.mountedSource?.unsupportedReason) {
     const { playlistIssue, unsupportedReason } = rom.mountedSource
+    const extension = mountedPlaylistFormats[rom.platform]?.extension
     return (
       <Callout.Root>
         <Callout.Icon>
@@ -42,6 +45,8 @@ export function GameButtons({ gameCorePreference }: Readonly<{ gameCorePreferenc
         <Callout.Text>
           {playlistIssue
             ? t(`mountedLibrary.playlist${playlistIssue.code}`, {
+                extension,
+                format: extension?.slice(1).toUpperCase(),
                 line: playlistIssue.line,
                 maxDiscs: mountedPlaylistMaxDiscs,
               })
@@ -135,7 +140,7 @@ function GameButtonsContent({ isChangingCore }: Readonly<{ isChangingCore: boole
   async function handleClickRetry() {
     if (!isPending) {
       setPlaylistStartFailed(false)
-      await prepare()
+      await attemptAsync(prepare)
     }
   }
 
@@ -146,10 +151,15 @@ function GameButtonsContent({ isChangingCore }: Readonly<{ isChangingCore: boole
   if (!isPending && (error || playlistStartFailed)) {
     const preparationError = playlist ? 'error.failedToChangeDisc' : 'error.failedToLoadEmulator'
     return (
-      <div className='flex h-16 w-full items-center justify-center gap-2 rounded bg-(--accent-3) lg:w-80'>
-        <span className='icon-[mdi--warning-decagram]' />
+      <div
+        className='flex min-h-16 w-full items-center justify-center gap-2 rounded bg-(--accent-3) p-2 lg:w-80'
+        role='alert'
+      >
+        <span className='icon-[mdi--warning-decagram] shrink-0' />
         <span className='text-sm opacity-60'>
-          {t(playlistStartFailed ? 'error.failedToStartPlaylist' : preparationError)}
+          {error instanceof PuaeBootError
+            ? t(error.key, { detail: error.detail })
+            : t(playlistStartFailed ? 'error.failedToStartPlaylist' : preparationError)}
         </span>
         <Button onClick={handleClickRetry} size='1' type='button'>
           <span className='icon-[mdi--reload]' />

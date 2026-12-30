@@ -5,7 +5,12 @@ import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { DateTime } from 'luxon'
 import { z } from 'zod'
-import { mountedMatchIntents, mountedPlaylistMaxDiscs, mountedRevisionPattern } from '#@/constants/mounted-library.ts'
+import {
+  mountedMatchIntents,
+  mountedPlaylistFormats,
+  mountedPlaylistMaxDiscs,
+  mountedRevisionPattern,
+} from '#@/constants/mounted-library.ts'
 import { isPlatformName, type PlatformName } from '#@/constants/platform.ts'
 import { deleteLaunchRecord } from '#@/controllers/launch-records/delete-launch-record.ts'
 import { createRom } from '#@/controllers/roms/create-roms.ts'
@@ -208,7 +213,8 @@ export const roms = new Hono()
       const { revision } = c.req.valid('query')
       const rom = await requireRom(id)
       const library = getMountedLibrary()
-      if (!rom.mountedSource?.playlist || !library) {
+      const format = mountedPlaylistFormats[rom.platform]
+      if (!format || !rom.mountedSource?.playlist || !library) {
         throw new HTTPException(404, { message: 'Mounted playlist not found' })
       }
       const file = await library.readPlaylistDisc({ id, index: disc, revision }, c.req.raw.signal)
@@ -216,7 +222,7 @@ export const roms = new Hono()
       if (head) {
         await file.body.cancel()
       }
-      return createFileResponse(file, `disc-${disc}.chd`, head)
+      return createFileResponse(file, `disc-${disc}${format.extension}`, head)
     },
   )
 

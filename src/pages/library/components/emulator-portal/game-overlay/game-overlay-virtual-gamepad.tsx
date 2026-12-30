@@ -84,7 +84,9 @@ export function GameOverlayVirtualGamepad() {
   const rom = useRom()
   const { preference } = usePreference()
   const { activeEmulator } = useEmulatorSession()
+  const puae = activeEmulator?.core === 'puae'
   const rewindEnabled =
+    !puae &&
     !activeEmulator?.playlistPlayback &&
     !activeEmulator?.inGameSave &&
     (rom ? preference.emulator.platform[rom.platform].rewindEnabled : true)
@@ -94,7 +96,11 @@ export function GameOverlayVirtualGamepad() {
   }
 
   return (
-    <div className='fixed inset-0 block touch-none lg:hidden'>
+    <div
+      className={clsx('fixed inset-0 block touch-none lg:hidden', {
+        'pointer-events-none! [&_button]:pointer-events-auto': puae,
+      })}
+    >
       <div className='top-safe p-x-2 absolute inset-x-0 flex'>
         <VirtualGamepadButton
           className={twMerge('left-safe absolute rounded p-2', clsx({ hidden: !gamepadVisible }))}
@@ -206,13 +212,15 @@ export function GameOverlayVirtualGamepad() {
           clsx({ hidden: !gamepadVisible }),
         )}
       >
-        <VirtualGamepadCommandButton
-          command='FAST_FORWARD_HOLD'
-          className='rounded px-2 py-1 ring ring-white/20'
-          title='Fast forward'
-        >
-          <span className='icon-[mdi--fast-forward] size-6' />
-        </VirtualGamepadCommandButton>
+        {puae ? null : (
+          <VirtualGamepadCommandButton
+            command='FAST_FORWARD_HOLD'
+            className='rounded px-2 py-1 ring ring-white/20'
+            title='Fast forward'
+          >
+            <span className='icon-[mdi--fast-forward] size-6' />
+          </VirtualGamepadCommandButton>
+        )}
         <div className='flex w-full gap-2'>
           <VirtualGamepadButton buttonName='r2' className='flex-1 rounded px-2 py-1 ring ring-white/20'>
             R2

@@ -9,7 +9,7 @@ import { GameOverlayButton } from './game-overlay-button.tsx'
 
 export function GameOverlayButtons() {
   const { t } = useTranslation()
-  const { emulator, exit, playlist } = useEmulator()
+  const { core, emulator, exit, playlist } = useEmulator()
   const { saveManualState } = useGameStates()
   const { hide, isPending, setIsPending } = useGameOverlay()
   const isDemo = useIsDemo()
@@ -34,7 +34,7 @@ export function GameOverlayButtons() {
       await saveManualState()
       focus('.game-overlay button')
     } catch (error) {
-      if (!playlist) {
+      if (!playlist && core !== 'puae') {
         throw error
       }
       setSaveFailed(true)
@@ -59,7 +59,7 @@ export function GameOverlayButtons() {
       await hide()
       await exit({ reloadAfterExit: true })
     } catch (error) {
-      if (!playlist) {
+      if (!playlist && core !== 'puae') {
         throw error
       }
       setSaveFailed(true)
@@ -106,7 +106,7 @@ export function GameOverlayButtons() {
       </GameOverlayButton>
       {saveFailed ? (
         <p className='text-sm text-red-300' role='alert'>
-          {t('error.failedToSavePlaylistState')}
+          {playlist ? t('error.failedToSavePlaylistState') : `${t('emulator.saveState')}: ${t('common.failed')}`}
         </p>
       ) : null}
     </>

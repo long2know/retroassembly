@@ -43,7 +43,7 @@ export function GameState({
       await loadState()
       await hide()
     } catch (error) {
-      if (!playlist) {
+      if (!playlist && core !== 'puae') {
         throw error
       }
       setLoadFailed(true)
@@ -119,9 +119,9 @@ export function GameState({
           )}
         </div>
       </button>
-      {loadFailed && playlist ? (
+      {loadFailed ? (
         <p className='max-w-48 text-sm text-red-300' role='alert'>
-          {t('error.failedToLoadPlaylistState')}
+          {playlist ? t('error.failedToLoadPlaylistState') : t('error.failedToImportState')}
         </p>
       ) : null}
       <GameStateDelete id={state.id} />

@@ -512,6 +512,67 @@ await it('previews a scoped catalog without edits, confirms only the chosen titl
   assert.equal(requests.length, quiet)
 })
 
+await it('loads the larger Amiga catalog and retries exact then base-title covers on the pinned mirror', async (t) => {
+  const relative = 'AmigaWHDLoad/Private folder/Untitled.lha'
+  const f = await setup(t, { [relative]: 'synthetic intact archive' })
+  const [rom] = f.library.select().from(romTable).all()
+  const catalogUrl =
+    'https://raw.githubusercontent.com/libretro/libretro-database/90601bff67dba7057381292f17e08ed2cecbd6dc/rdb/Commodore%20-%20Amiga.rdb'
+  const origin = 'https://thumbnails.libretro.com/Commodore - Amiga/Named_Boxarts/'
+  const mirror =
+    'https://cdn.jsdelivr.net/gh/libretro-thumbnails/Commodore_-_Amiga@5d3d2d0788344c5606a28bc99210424d9278fcdc/Named_Boxarts/'
+  const covers: string[] = []
+  let catalogRequests = 0
+  mockProvider(t, (url, init) => {
+    assert.equal(init?.redirect, 'error')
+    if (url.origin === 'https://raw.githubusercontent.com') {
+      assert.equal(url.href, catalogUrl)
+      catalogRequests += 1
+      return new Response(syntheticCatalog('nes'), {
+        headers: {
+          'Content-Length': String(catalogRequests === 1 ? 11 * 1024 * 1024 + 1 : 11_023_578),
+          'Content-Type': 'application/octet-stream',
+        },
+      })
+    }
+    const cover = decodeURIComponent(url.href)
+    covers.push(cover)
+    return cover === `${mirror}Circuit Lantern II.png`
+      ? new Response(syntheticCover(), { headers: { 'Content-Type': 'image/png' } })
+      : new Response(null, { status: 404 })
+  })
+  const endpoint = `${rom.id}/match`
+  await assertProblem(f.request(`${endpoint}?query=lantern`, undefined, 502), 'catalog-provider')
+  const patch = new FormData()
+  patch.set('gameDescription', 'Keep my notes')
+  await f.request(rom.id, { body: patch, method: 'PATCH' })
+  const result = await f.request(`${endpoint}?query=lantern`)
+  const { candidates, snapshot } = matchesSchema.parse(await result.json())
+  const choice = candidates.find(({ name }) => name === catalogTitles.sequel)
+  assert.ok(choice)
+  await assertArtwork(f.request(endpoint, post({ candidateId: choice.id, snapshot })), 'ready')
+  const matched = f.byId(rom.id)
+  assert.equal(matched.gameName, choice.name)
+  assert.equal(matched.gameDescription, 'Keep my notes')
+  assert.ok(matched.gameBoxartFileIds)
+  assert.deepEqual(await readFile(path.join(f.storage, matched.gameBoxartFileIds)), syntheticCover())
+  assert.equal(await readFile(path.join(f.roms, relative), 'utf8'), 'synthetic intact archive')
+  assert.equal(catalogRequests, 2)
+  const expected = [
+    `${origin}${choice.name}.png`,
+    `${mirror}${choice.name}.png`,
+    `${origin}Circuit Lantern II.png`,
+    `${mirror}Circuit Lantern II.png`,
+  ]
+  assert.deepEqual(covers, expected)
+  const retry = `${rom.id}/retry-artwork`
+  await assertArtwork(f.request(retry, post()), 'ready')
+  assert.deepEqual(covers, [...expected, ...expected])
+  process.env.RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED = 'false'
+  await assertProblem(f.request(retry, post(), 403), 'metadata-policy')
+  assert.deepEqual(covers, [...expected, ...expected])
+})
+
 await it('distinguishes a catalog failure from no match and rejects a changed mounted revision', async (t) => {
   const arcadeFile = 'arcade/Unknown arcade.zip'
   const f = await setup(t, {

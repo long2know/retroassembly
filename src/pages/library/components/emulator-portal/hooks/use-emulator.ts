@@ -27,7 +27,9 @@ import {
   syncInGameSave,
 } from '#@/pages/library/utils/in-game-save.ts'
 import { prepareMountedPlaylist } from '#@/pages/library/utils/mounted-playlist.ts'
-import { preparePuaeMedia, puaeConfig, startPuae } from '#@/pages/library/utils/puae.ts'
+import { withPuaeControls } from '#@/pages/library/utils/puae-controls.ts'
+import { PuaeBootError } from '#@/pages/library/utils/puae-media.ts'
+import { preparePuaeMedia, startPuae } from '#@/pages/library/utils/puae.ts'
 import { focus, offCancel, onCancel } from '#@/pages/library/utils/spatial-navigation.ts'
 import { getCDNUrl } from '#@/utils/isomorphic/cdn.ts'
 import { getGlobalCSSVars } from '#@/utils/isomorphic/misc.ts'
@@ -93,13 +95,11 @@ export function useEmulator() {
     () => ({ fileContent: romUrl, fileName: rom.fileName.split('/').at(-1) || rom.fileName }),
     [rom, romUrl],
   )
-  const bios = preference.emulator.platform[rom.platform].bioses.map(({ fileId, fileName }) => ({
-    fileContent: getFileUrl(fileId),
-    fileName,
-  }))
+  const { bioses } = preference.emulator.platform[rom.platform]
   const playbackOptions: NostalgistOption = useMemo(
     () => ({
-      bios,
+      bios:
+        core === 'puae' ? [] : bioses.map(({ fileId, fileName }) => ({ fileContent: getFileUrl(fileId), fileName })),
       core,
       ...(core === 'puae' && { onLaunch: startPuae }),
       retroarchConfig: {
@@ -119,19 +119,20 @@ export function useEmulator() {
           system_directory: '/home/web_user/retroarch/userdata/system',
         }),
       },
-      retroarchCoreConfig:
-        core === 'puae' ? puaeConfig(preference.emulator.core.puae, bios.length > 0) : preference.emulator.core[core],
+      retroarchCoreConfig: preference.emulator.core[core],
       rom: romObject,
       shader,
       state: !playlist && resumeState?.fileId ? getFileUrl(resumeState.fileId) : undefined,
     }),
-    [romObject, bios, core, preference, emulatorGamepadMapping, shader, playlist, resumeState?.fileId, rom.platform],
+    [romObject, bioses, core, preference, emulatorGamepadMapping, shader, playlist, resumeState?.fileId, rom.platform],
   )
   const options = activeEmulator?.options ?? playbackOptions
   const accountId = currentUser?.id
   const cartridge =
     !isDemo && accountId && isInGameSaveCandidate(rom.platform, rom.fileName, core) ? romObject : undefined
   const mountedPbp = !isDemo && core === 'pcsx_rearmed' ? pbpPreparation : undefined
+  const puae =
+    core === 'puae' ? { accountId, bioses, revision: rom.mountedSource?.revision, rom: romObject } : undefined
   const canPrepare =
     !rom.mountedSource?.unsupportedReason && (!activeEmulator || activeEmulator.mountedPbp === mountedPbp)
 
@@ -141,10 +142,12 @@ export function useEmulator() {
     isValidating,
     mutate: prepare,
   } = useSWRImmutable(
-    canPrepare ? { cartridge, options, pbp: mountedPbp?.source, playlist, romId } : null,
+    canPrepare ? { cartridge, options, pbp: mountedPbp?.source, playlist, puae, romId } : null,
     async (key) => {
+      const boot = key.puae ? await preparePuaeMedia(key.options, key.puae, Boolean(key.playlist)) : undefined
+      const preparedOptions = boot?.options ?? key.options
       if (key.playlist) {
-        return { ...(await prepareMountedPlaylist(key.options, key.romId, key.playlist)), digest: undefined }
+        return { ...(await prepareMountedPlaylist(preparedOptions, key.romId, key.playlist)), digest: undefined }
       }
       if (key.pbp) {
         if (key.pbp !== mountedPbp?.source) {
@@ -153,10 +156,10 @@ export function useEmulator() {
         const emulator = await mountedPbp.prepare(key.options, romObject.fileName)
         return { digest: undefined, emulator, playlistPlayback: undefined }
       }
-      const result = await prepareDirectGame(key.options, key.cartridge)
-      if (key.options.core === 'puae') {
+      const result = await prepareDirectGame(boot ? withPuaeControls(preparedOptions) : preparedOptions, key.cartridge)
+      if (boot?.mount) {
         try {
-          await preparePuaeMedia(result.emulator)
+          boot.mount(result.emulator.getEmscriptenFS())
         } catch (error) {
           result.emulator.exit()
           throw error
@@ -164,6 +167,7 @@ export function useEmulator() {
       }
       return result
     },
+    { shouldRetryOnError: (error) => !(error instanceof PuaeBootError) },
   )
 
   const emulator = activeEmulator?.emulator ?? prepared?.emulator

@@ -5,6 +5,7 @@ import {
   mountedPlaylistMaxBytes,
   mountedPlaylistMaxDiscs,
   type MountedMediaFile,
+  type MountedPlaylistFormat,
   type MountedPlaylistIssue,
   type MountedSource,
 } from '#@/constants/mounted-library.ts'
@@ -25,8 +26,8 @@ function unsupportedPlaylist(code: MountedPlaylistIssue['code'], unsupportedReas
 
 export async function inspectMountedPlaylist(
   root: MountedRoot,
-  source: MountedMediaFile,
-  findDisc: (relative: string) => MountedMediaFile | undefined,
+  { format, source }: { format: MountedPlaylistFormat; source: MountedMediaFile },
+  discsByPath: ReadonlyMap<string, MountedMediaFile>,
 ): Promise<Pick<MountedSource, 'playlist' | 'playlistIssue' | 'unsupportedReason'>> {
   const { handle, revision, size } = await openMountedFile(root, source.path)
   let text: string
@@ -59,6 +60,7 @@ export async function inspectMountedPlaylist(
   }
 
   const directory = path.posix.dirname(source.path)
+  const label = format.extension.slice(1).toUpperCase()
   const discs: MountedMediaFile[] = []
   const seen = new Set<string>()
   for (const [index, rawLine] of text.split(/\r?\n/u).entries()) {
@@ -68,7 +70,7 @@ export async function inspectMountedPlaylist(
     }
     const line = index + 1
     if (discs.length === mountedPlaylistMaxDiscs) {
-      return unsupportedPlaylist('TooMany', `List at most ${mountedPlaylistMaxDiscs} CHD discs in the M3U.`)
+      return unsupportedPlaylist('TooMany', `List at most ${mountedPlaylistMaxDiscs} ${label} discs in the M3U.`)
     }
     try {
       validateMountedRelativePath(entry)
@@ -82,14 +84,18 @@ export async function inspectMountedPlaylist(
         line,
       )
     }
-    if (path.posix.extname(entry).toLowerCase() !== '.chd') {
-      return unsupportedPlaylist('Format', `M3U line ${line}: only .chd disc images are supported.`, line)
+    if (path.posix.extname(entry).toLowerCase() !== format.extension) {
+      return unsupportedPlaylist(
+        'Format',
+        `M3U line ${line}: only ${format.extension} disc images are supported.`,
+        line,
+      )
     }
-    const disc = findDisc(`${directory}/${entry}`)
+    const disc = discsByPath.get(`${directory}/${entry}`)
     if (!disc) {
       return unsupportedPlaylist(
         'Missing',
-        `M3U line ${line}: CHD not found. Check the exact filename, case and folders; links are not allowed.`,
+        `M3U line ${line}: ${label} not found. Check the exact filename, case and folders; links are not allowed.`,
         line,
       )
     }
@@ -100,13 +106,13 @@ export async function inspectMountedPlaylist(
     seen.add(disc.revision)
   }
   if (discs.length < 2) {
-    return unsupportedPlaylist('TooFew', 'List at least two different CHD discs in the M3U, in playback order.')
+    return unsupportedPlaylist('TooFew', `List at least two different ${label} discs in the M3U, in playback order.`)
   }
   return {
     playlist: {
       discs,
       revision: createHash('sha256')
-        .update(JSON.stringify(['mounted-psx-m3u-v1', revision, discs]))
+        .update(JSON.stringify([format.revisionTag, revision, discs]))
         .digest('hex'),
     },
   }

@@ -1,3 +1,4 @@
+import { clsx } from 'clsx'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useEmulatorLaunched } from '#@/pages/library/atoms.ts'
@@ -16,7 +17,7 @@ export function GameOverlayController() {
   }
   const idle = useMouseIdle(3000)
   const { hide, show, visible } = useGameOverlay()
-  const { exit, isFullscreen, toggleFullscreen } = useEmulator()
+  const { core, exit, isFullscreen, toggleFullscreen } = useEmulator()
   const [launched] = useEmulatorLaunched()
 
   async function handleClickExit() {
@@ -34,7 +35,9 @@ export function GameOverlayController() {
       {controllerVisible ? (
         <motion.div
           animate={{ opacity: 1 }}
-          className='hidden flex-col justify-between lg:flex'
+          className={clsx('hidden flex-col justify-between lg:flex', {
+            'pointer-events-none! [&_button]:pointer-events-auto': core === 'puae',
+          })}
           exit={{ opacity: 0 }}
           initial={{ opacity: 0 }}
           role='toolbar'

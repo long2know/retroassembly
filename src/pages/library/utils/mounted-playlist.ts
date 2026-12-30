@@ -5,6 +5,7 @@ import {
   type MountedPlaylistState,
 } from '#@/constants/mounted-library.ts'
 import { withBasePath } from '#@/utils/isomorphic/base-url.ts'
+import { preparePuaePlaylist } from './puae-playlist.ts'
 
 type Options = Parameters<typeof Nostalgist.prepare>[0]
 type CoreLog = Parameters<NonNullable<Options['onLog']>>[0]
@@ -67,6 +68,10 @@ export async function prepareMountedPlaylist(options: Options, romId: string, pl
       throw new Error(`Mounted disc ${index} is not available (${response.status})`)
     }
     return response
+  }
+
+  if (options.core === 'puae') {
+    return await preparePuaePlaylist(options, playlist, { fetchDisc, lifecycle })
   }
 
   const names = playlist.discs.map((_disc, index) => discName(index + 1))

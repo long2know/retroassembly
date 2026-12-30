@@ -88,7 +88,7 @@ export function CoresSettings() {
       </SettingsTitle>
 
       <Card>
-        <RewindSettings platform={selectedPlatform} />
+        {core !== 'puae' && <RewindSettings platform={selectedPlatform} />}
 
         <BIOSOptions platform={selectedPlatform} />
 
