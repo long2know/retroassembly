@@ -40,8 +40,8 @@ function whdLoad(version: number) {
   return bytes
 }
 
-async function zip(files: Record<string, Uint8Array>, unixMode?: number) {
-  const writer = new ZipWriter(new Uint8ArrayWriter(), { level: 0, useWebWorkers: false })
+async function zip(files: Record<string, Uint8Array>, unixMode?: number, level = 0) {
+  const writer = new ZipWriter(new Uint8ArrayWriter(), { level, useWebWorkers: false })
   for (const [name, bytes] of Object.entries(files)) {
     await writer.add(name, new Uint8ArrayReader(bytes), { unixMode })
   }
@@ -61,16 +61,82 @@ await it('accepts non-DOS raw and extended ADFs and rejects truncated or inconsi
   old.write('UAE--ADF')
   old.writeUInt16BE(16, 10)
   validatePuaeDisk(old)
+  validatePuaeDisk(Buffer.concat([old, Buffer.alloc(513)]))
   const modern = Buffer.alloc(12 + 12 + 16)
   modern.write('UAE-1ADF')
   modern.writeUInt16BE(1, 10)
   modern.writeUInt32BE(16, 16)
   modern.writeUInt32BE(128, 20)
   validatePuaeDisk(modern)
+  assert.throws(() => validatePuaeDisk(modern.subarray(0, -1)), { key: 'error.amigaDisk' })
   modern.writeUInt32BE(129, 20)
   for (const invalid of [Buffer.alloc(1024), old.subarray(0, -1), modern, modern.subarray(0, 12)]) {
     assert.throws(() => validatePuaeDisk(invalid), { key: 'error.amigaDisk' })
   }
+})
+
+await it('stages only complete ADF tracks from loose, zipped and gzip-repacked disks without changing the source', async (t) => {
+  const disk = syntheticAmigaMedia.adf.create()
+  const headerDisk = Buffer.alloc(162 * 11 * 528, 0x44)
+  const extended = Buffer.alloc(12 + 12 + 16)
+  extended.write('UAE-1ADF')
+  extended.writeUInt16BE(1, 10)
+  extended.writeUInt32BE(16, 16)
+  extended.writeUInt32BE(128, 20)
+  const padded = Buffer.concat([disk, Buffer.of(0xff)])
+  const longTail = Buffer.concat([extended, Buffer.alloc(513, 0xac)])
+  const repacked = gzipSync(await zip({ 'Nested/Part.ADF': padded, 'Readme.txt': Buffer.from('notes') }))
+  let media: Uint8Array<ArrayBuffer>
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response(media)))
+  for (const [fileName, source, exact] of [
+    ['Disk.adf', padded, disk],
+    ['Drive.ADZ', gzipSync(Buffer.concat([headerDisk, Buffer.alloc(511, 0x17)])), headerDisk],
+    ['Game.zip', await zip({ 'Game.adf': padded }), disk],
+    ['Set.zip', await zip({ 'Set/Part.ADZ': gzipSync(longTail) }), extended],
+    ['Repacked.adz', repacked, disk],
+  ] as const) {
+    media = source
+    const original = Uint8Array.from(media)
+    const { options } = await prepareFloppy(fileName)
+    assert.deepEqual(options.rom, { fileContent: Uint8Array.from(exact), fileName: 'disk.adf' }, fileName)
+    assert.deepEqual(Uint8Array.from(media), original)
+  }
+  for (media of [disk.subarray(0, -1), Buffer.concat([disk, Buffer.alloc(512)])]) {
+    await assert.rejects(prepareFloppy('Disk.adf'), { key: 'error.amigaDisk' })
+  }
+})
+
+await it('validates a single raw member and caps expansion before opening a gzip-wrapped ZIP', async (t) => {
+  const disk = syntheticAmigaMedia.adf.create()
+  const valid = await zip({ 'Disk.adf': disk })
+  const corrupt = Buffer.from(valid)
+  const offset = corrupt.indexOf(disk)
+  assert.ok(offset > 0)
+  corrupt[offset + 12] += 1
+  const oversized = await zip(
+    { 'Disk.adf': disk, 'notes.txt': Buffer.alloc(11 * 1024 * 1024, 'abcdefghi') },
+    undefined,
+    1,
+  )
+  assert.ok(oversized.length < 11 * 1024 * 1024)
+  let media: Uint8Array<ArrayBuffer>
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response(media)))
+  for (const archive of [
+    corrupt,
+    oversized,
+    await zip({ '../Disk.adf': disk }),
+    await zip({ 'A.adf': disk, 'Other.HDF': disk }),
+    await zip({ 'A.adf': disk, 'B.adf': disk }),
+    await zip({ 'A.adf': disk, 'Game.slave': slave() }),
+    await zip({ 'Only.hdf': disk }),
+    await zip({ 'Nested.adz': gzipSync(disk) }),
+    await zip({ 'Inner.zip': valid }),
+  ]) {
+    media = gzipSync(archive)
+    await assert.rejects(prepareFloppy('Disk.adz'), { key: 'error.amigaDisk' })
+  }
+  media = await zip({ 'Nested.adz': gzipSync(valid) })
+  await assert.rejects(prepareFloppy('Wrapped.zip'), { key: 'error.amigaDisk' })
 })
 
 await it('selects matching Kickstarts and reports missing or corrupt explicit choices', async (t) => {
@@ -242,6 +308,8 @@ await it('stages up to 20 mixed Amiga members in M3U order using revision-bound 
   })
   disk[2048] = 1
   members[0] = { bytes: await zip({ 'Nested/Part.ADF': disk }), extension: 'ZIP' }
+  disk[2048] = 3
+  members[2] = { bytes: gzipSync(await zip({ 'Part.adf': Buffer.concat([disk, Buffer.of(1)]) })), extension: 'ADZ' }
   disk[2048] = 2
   members[1] = { bytes: disk, extension: 'adf' }
   members[19] = { bytes: await zip({ 'Nested/Last.DMS': dms }), extension: 'zip' }

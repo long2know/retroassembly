@@ -21,6 +21,11 @@ export const syntheticAmigaMedia = {
   },
   installer: { create: () => whdZip(true), fileName: 'Installers/Signal Installer.zip' },
   lha: { create: whdLha, fileName: 'Installed/Orchid Signal.lha' },
+  paddedAdz: {
+    create: () => gzipSync(Buffer.concat([controlDisk('73b'), Buffer.alloc(1)])),
+    fileName: 'Homebrew/Padded Floppy Signal.adz',
+    system: 'amiga1200',
+  },
   zip: { create: whdZip, fileName: 'Installed/Amber Signal.zip' },
 }
 

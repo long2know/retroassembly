@@ -5,12 +5,8 @@ export const syntheticAmigaControlsPlaylist = 'Homebrew/Controls.m3u'
 export const syntheticAmigaControlsDisk = 'Homebrew/Input One.adf'
 export const syntheticAmigaControlsRomCount = 3
 
-export function controlDisk(color: string) {
-  const disk = Buffer.alloc(880 * 1024)
-  disk.write('DOS')
-  disk.writeUInt32BE(880, 8)
-  // Original 68000 bootblock. The background latches the last input, so a
-  // restored machine is visibly different from a fresh boot of the same disk.
+export function controlProgram(color: string) {
+  // Latch the last input so that resuming and rebooting are visibly different.
   const code = [
     '33fc03ff00dff09633fc000000dff100', // stop display DMA, no bitplanes
     `303c0${color}`, // move.w #color,d0
@@ -22,7 +18,14 @@ export function controlDisk(color: string) {
     '0c3900bf00bfec016604303c02cf', // CIA-A serial register: A down
     '33c000dff18060be', // move.w d0,COLOR00; bra.s loop
   ]
-  Buffer.from(code.join(''), 'hex').copy(disk, 12)
+  return Buffer.from(code.join(''), 'hex')
+}
+
+export function controlDisk(color: string) {
+  const disk = Buffer.alloc(880 * 1024)
+  disk.write('DOS')
+  disk.writeUInt32BE(880, 8)
+  controlProgram(color).copy(disk, 12)
   let sum = 0
   for (let offset = 0; offset < 1024; offset += 4) {
     sum += disk.readUInt32BE(offset)
