@@ -1,8 +1,10 @@
-import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/sqlite-core'
 import { getContext } from 'hono/context-storage'
 import { HTTPException } from 'hono/http-exception'
 import { isMountedLibraryEnabled, isMountedLibraryOnly } from '#@/constants/env.ts'
 import { libraryModeEnum, romTable, statusEnum } from '#@/databases/schema.ts'
+import type { createDrizzle } from './drizzle.ts'
 
 export function getMountedRomCondition() {
   return and(
@@ -23,6 +25,27 @@ export function getRomAccessCondition() {
 
 export function getVisibleRomCondition() {
   return and(getRomAccessCondition(), eq(romTable.status, statusEnum.normal))
+}
+
+// Grouping changes browse results, never access to the underlying ROM or a user's activity.
+export function getUngroupedRomCondition(library: ReturnType<typeof createDrizzle>['library']) {
+  if (!isMountedLibraryEnabled()) {
+    return
+  }
+  const parent = alias(romTable, 'playlist')
+  const groupedBy = sql`json_extract(${romTable.mountedSource}, '$.groupedBy')`
+  const visibleParent = library
+    .select({ id: parent.id })
+    .from(parent)
+    .where(
+      and(
+        eq(parent.fileId, groupedBy),
+        isNull(parent.userId),
+        eq(parent.status, statusEnum.normal),
+        sql`json_extract(${parent.mountedSource}, '$.available') = 1`,
+      ),
+    )
+  return or(isNull(groupedBy), notExists(visibleParent))
 }
 
 export async function requireRom(id: string) {

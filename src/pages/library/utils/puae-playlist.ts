@@ -1,11 +1,13 @@
 import { Nostalgist } from 'nostalgist'
 import {
   isCompatiblePlaylistState,
+  mountedAmigaMaxDiscs,
   type MountedPlaylist,
   type MountedPlaylistState,
 } from '#@/constants/mounted-library.ts'
 import { withPuaeControls } from './puae-controls.ts'
-import { validatePuaeDisk } from './puae-media.ts'
+import { preparePuaeFloppy, resolvePuaeImage } from './puae-image.ts'
+import { PuaeBootError } from './puae-media.ts'
 
 const contentDirectory = '/home/web_user/retroarch/userdata/content'
 
@@ -81,22 +83,32 @@ export async function preparePuaePlaylist(
   },
 ) {
   const { signal } = lifecycle
-  const names = playlist.discs.map((_, index) => `disk-${index + 1}.adf`)
+  if (playlist.discs.length < 2 || playlist.discs.length > mountedAmigaMaxDiscs) {
+    throw new Error('Invalid number of Amiga playlist disks')
+  }
+  const names = playlist.discs.map(({ path }, index) => `disk-${index + 1}${/\.dms$/iu.test(path) ? '.dms' : '.adf'}`)
   const listeners = new Set<() => void>()
   let active: number | undefined
   let busy = false
   let started = false
 
   async function download(disc: number) {
-    const response = await fetchDisc(disc, 'GET')
-    if (Number(response.headers.get('content-length')) > 11 * 1024 * 1024) {
-      throw new Error('Amiga disk exceeds size limit')
+    try {
+      const image = await resolvePuaeImage(playlist.discs[disc - 1].path, () => fetchDisc(disc, 'GET'))
+      const { bytes, extension } = await preparePuaeFloppy(image)
+      signal.throwIfAborted()
+      names[disc - 1] = `disk-${disc}${extension}`
+      return bytes
+    } catch (error) {
+      if (error instanceof PuaeBootError) {
+        throw new PuaeBootError('error.amigaPlaylistDisk', String(disc))
+      }
+      throw error
     }
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    validatePuaeDisk(bytes)
-    return bytes
   }
 
+  const first = await download(1)
+  const manifest = `${names.join('\n')}\n`
   const emulator = await Nostalgist.prepare(
     withPuaeControls({
       ...options,
@@ -107,8 +119,8 @@ export async function preparePuaePlaylist(
         puae_floppy_write_redirect: 'disabled',
       },
       rom: [
-        { fileContent: new Blob([`${names.join('\n')}\n`]), fileName: 'game.m3u' },
-        { fileContent: () => download(1), fileName: names[0] },
+        { fileContent: new Blob([manifest]), fileName: 'game.m3u' },
+        { fileContent: first, fileName: names[0] },
       ],
       state: undefined,
     }),
@@ -210,12 +222,15 @@ export async function preparePuaePlaylist(
           await fetchDisc(1, 'HEAD')
           // PUAE drops missing images while parsing M3U. Stage every validated
           // floppy before launch, using only application-generated virtual names.
-          for (const [index, name] of names.entries()) {
-            if (index > 0) {
-              const bytes = await download(index + 1)
-              signal.throwIfAborted()
-              emulator.getEmscriptenFS().writeFile(`${contentDirectory}/${name}`, bytes)
-            }
+          const fs = emulator.getEmscriptenFS()
+          for (let index = 1; index < names.length; index += 1) {
+            const bytes = await download(index + 1)
+            fs.writeFile(`${contentDirectory}/${names[index]}`, bytes)
+          }
+          // A ZIP may contain DMS, which must keep its suffix for PUAE's native decoder.
+          const resolved = `${names.join('\n')}\n`
+          if (resolved !== manifest) {
+            fs.writeFile(`${contentDirectory}/game.m3u`, new TextEncoder().encode(resolved))
           }
           await emulator.start()
           disks.confirm(1)

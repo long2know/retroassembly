@@ -132,7 +132,15 @@ export function useEmulator() {
     !isDemo && accountId && isInGameSaveCandidate(rom.platform, rom.fileName, core) ? romObject : undefined
   const mountedPbp = !isDemo && core === 'pcsx_rearmed' ? pbpPreparation : undefined
   const puae =
-    core === 'puae' ? { accountId, bioses, revision: rom.mountedSource?.revision, rom: romObject } : undefined
+    core === 'puae'
+      ? {
+          accountId,
+          bioses,
+          mountedPath: rom.mountedSource?.path,
+          revision: rom.mountedSource?.revision,
+          rom: romObject,
+        }
+      : undefined
   const canPrepare =
     !rom.mountedSource?.unsupportedReason && (!activeEmulator || activeEmulator.mountedPbp === mountedPbp)
 
@@ -144,7 +152,7 @@ export function useEmulator() {
   } = useSWRImmutable(
     canPrepare ? { cartridge, options, pbp: mountedPbp?.source, playlist, puae, romId } : null,
     async (key) => {
-      const boot = key.puae ? await preparePuaeMedia(key.options, key.puae, Boolean(key.playlist)) : undefined
+      const boot = key.puae ? await preparePuaeMedia(key.options, key.puae, key.playlist ?? false) : undefined
       const preparedOptions = boot?.options ?? key.options
       if (key.playlist) {
         return { ...(await prepareMountedPlaylist(preparedOptions, key.romId, key.playlist)), digest: undefined }

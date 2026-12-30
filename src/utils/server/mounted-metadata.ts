@@ -6,14 +6,17 @@ import { createClient, type IdentifyParameter, type QueryParameter } from 'msleu
 import { z } from 'zod'
 import { getDirectories, getRunTimeEnv } from '#@/constants/env.ts'
 import {
+  getMountedCatalogPlatform,
+  getMountedLibretroName,
   getMountedManualMetadataFields,
   type MountedArtworkOutcome,
+  type MountedCatalogPlatform,
   type MountedIdentification,
   type MountedMatchCandidate,
   type MountedMatchIntent,
   type MountedSource,
 } from '#@/constants/mounted-library.ts'
-import { platformMap, type PlatformName } from '#@/constants/platform.ts'
+import type { PlatformName } from '#@/constants/platform.ts'
 import { romTable, statusEnum } from '#@/databases/schema.ts'
 import { getPinnedLibretroThumbnailUrl, libretroThumbnailsHost } from '#@/utils/isomorphic/cdn.ts'
 import type { createDrizzle } from './drizzle.ts'
@@ -114,9 +117,9 @@ function coverFilename(name: string) {
   return `${name.replaceAll(/[&*/:`<>?\\|"]/gu, '_')}.png`
 }
 
-export function getMountedCoverUrl(platform: PlatformName, name: string) {
+export function getMountedCoverUrl(platform: MountedCatalogPlatform, name: string) {
   return new URL(
-    [platformMap[platform].libretroName, 'Named_Boxarts', coverFilename(name)]
+    [getMountedLibretroName(platform), 'Named_Boxarts', coverFilename(name)]
       .map((segment) => encodeURIComponent(segment))
       .join('/'),
     libretroThumbnailsHost,
@@ -144,8 +147,9 @@ export async function cacheMountedCover(rom: MountedRom, name: string) {
   if (!rom.mountedSource) {
     throw new Error('Not a mounted ROM')
   }
-  const url = getMountedCoverUrl(rom.platform, name)
-  const mirror = getPinnedLibretroThumbnailUrl(platformMap[rom.platform].libretroName, coverFilename(name))
+  const platform = getMountedCatalogPlatform(rom.platform, rom.mountedSource.path)
+  const url = getMountedCoverUrl(platform, name)
+  const mirror = getPinnedLibretroThumbnailUrl(getMountedLibretroName(platform), coverFilename(name))
   const signal = AbortSignal.timeout(10_000)
   for (const provider of mirror ? [url, mirror] : [url]) {
     assertMountedMetadataNetworkAllowed()
@@ -203,7 +207,8 @@ function currentCoverNames(rom: MountedRom) {
 }
 
 function getArtworkTarget(rom: MountedRom, name?: string) {
-  return name ? createHash('sha256').update(getMountedCoverUrl(rom.platform, name).href).digest('hex') : undefined
+  const platform = getMountedCatalogPlatform(rom.platform, rom.mountedSource?.path)
+  return name ? createHash('sha256').update(getMountedCoverUrl(platform, name).href).digest('hex') : undefined
 }
 
 function hasManualArtwork(rom: MountedRom) {
@@ -346,6 +351,12 @@ export async function enrichMountedRom(library: Library, rom: MountedRom, option
     if (identification.mode === 'ambiguous' && !match) {
       throw new Error(identification.error || 'Ambiguous ZIP requires an explicit manual metadata match')
     }
+    // msleuth has no CD32 system. Keep the filename identity for the separate Libretro catalog picker.
+    if (getMountedCatalogPlatform(rom.platform, source.path) === 'amigacd32') {
+      return await updateMountedMetadata(library, current, {
+        mountedSource: { ...source, metadata: 'ready', metadataAttemptedAt: Date.now(), metadataOutcome: 'no-match' },
+      })
+    }
     const metadata = (await findProviderMatch(rom.platform, identification, match)) || {}
     const { launchbox, libretro } = metadata
     const gameName = launchbox?.name || libretro?.name
@@ -437,7 +448,7 @@ function isCurrentCatalogRelease(rom: MountedRom, candidate: MountedMatchCandida
   const { data: previous } = metadataSchema.shape.libretro.safeParse(rom.rawGameMetadata?.libretro)
   return (
     previous?.name === candidate.name &&
-    previous.platform === platformMap[rom.platform].libretroName &&
+    previous.platform === getMountedLibretroName(getMountedCatalogPlatform(rom.platform, rom.mountedSource?.path)) &&
     (!rom.libretroGameId || previous.id === rom.libretroGameId) &&
     matchesEditionDetail(candidate.name, previous.region, candidate.region) &&
     matchesEditionDetail(candidate.name, previous.revision, candidate.revision) &&

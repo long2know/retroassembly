@@ -112,8 +112,8 @@ export function getRomGoodcodes(rom: {
   name?: string
   platform?: string
 }) {
-  let { name } = path.parse(rom?.fileName || '')
-  name = rom.gameName || name
+  const file = path.parse(rom?.fileName || '')
+  let name = rom.gameName || file.name
 
   if ('name' in rom) {
     name = rom.name ?? ''
@@ -121,6 +121,15 @@ export function getRomGoodcodes(rom: {
 
   if (!rom.gameName && rom.platform === 'arcade' && rom.rawGameMetadata?.libretro?.name) {
     name = rom.rawGameMetadata.libretro.name
+  }
+  if (rom.platform === 'amiga') {
+    if (rom.gameName || 'name' in rom) {
+      return { ...parse(`0 - ${name}`), rom: name }
+    }
+    // TOSEC's (year)(publisher) can otherwise mark "Demo Studio" as a demo.
+    const title = name.replace(/\(\d{4}\)\([^()]*\)/u, '')
+    // GoodCodes strips one lowercase extension itself; stripping twice loses the ".2" in "v1.2".
+    return parse(`0 - ${title}${file.ext.toLowerCase()}`)
   }
   return parse(`0 - ${name}`)
 }

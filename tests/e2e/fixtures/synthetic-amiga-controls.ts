@@ -5,7 +5,7 @@ export const syntheticAmigaControlsPlaylist = 'Homebrew/Controls.m3u'
 export const syntheticAmigaControlsDisk = 'Homebrew/Input One.adf'
 export const syntheticAmigaControlsRomCount = 3
 
-function controlDisk(color: string) {
+export function controlDisk(color: string) {
   const disk = Buffer.alloc(880 * 1024)
   disk.write('DOS')
   disk.writeUInt32BE(880, 8)

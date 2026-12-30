@@ -9,6 +9,7 @@ export default defineConfig({
     'mounted-library.spec.ts',
     'mounted-platform-amiga.spec.ts',
     'mounted-platform-amiga-controls.spec.ts',
+    'mounted-platform-amiga-hardfile.spec.ts',
     'mounted-psx-playlist.spec.ts',
     'nes-in-game-save-sync.spec.ts',
     'per-game-emulator.spec.ts',

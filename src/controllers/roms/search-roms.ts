@@ -3,7 +3,7 @@ import Fuse from 'fuse.js'
 import { getContext } from 'hono/context-storage'
 import type { PlatformName } from '#@/constants/platform.ts'
 import { favoriteTable, romTable, statusEnum } from '#@/databases/schema.ts'
-import { getRomAccessCondition } from '#@/utils/server/rom-access.ts'
+import { getRomAccessCondition, getUngroupedRomCondition } from '#@/utils/server/rom-access.ts'
 
 type SearchRomsReturning = Awaited<ReturnType<typeof searchRoms>>
 export type SearchRoms = SearchRomsReturning['roms']
@@ -64,6 +64,7 @@ export async function searchRoms(
 
   const conditions = [
     getRomAccessCondition(),
+    getUngroupedRomCondition(library),
     eq(romTable.status, statusEnum.normal),
     platform ? eq(romTable.platform, platform) : inArray(romTable.platform, preference.ui.platforms),
   ]

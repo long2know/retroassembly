@@ -55,18 +55,43 @@ export interface MountedMediaFile {
 
 export interface MountedPlaylist {
   discs: MountedMediaFile[]
+  inferred?: true
   revision: string
 }
 
 export interface MountedPlaylistFormat {
   core: CoreName
   extension: '.adf' | '.chd'
+  extensions: readonly string[]
+  maxDiscs: number
   revisionTag: string
 }
 
+export const mountedPlaylistMaxDiscs = 8
+export const mountedAmigaMaxDiscs = 20
+export const mountedAmigaFloppyExtensions = ['.adf', '.adz', '.dms']
+
+export function isAmigaArchiveMedia(path: string) {
+  return /\.(?:adf|adz|dms|hdf|hdz|iso|chd|ipf|fdi|scp|ima|img|raw|cue|bin|ccd|mds|mdf|nrg|uae|m3u8?|lha|lzh|7z|rar|zip)$/iu.test(
+    path,
+  )
+}
+
 export const mountedPlaylistFormats: Partial<Record<PlatformName, MountedPlaylistFormat>> = {
-  amiga: { core: 'puae', extension: '.adf', revisionTag: 'mounted-amiga-m3u-v1' },
-  psx: { core: 'pcsx_rearmed', extension: '.chd', revisionTag: 'mounted-psx-m3u-v1' },
+  amiga: {
+    core: 'puae',
+    extension: '.adf',
+    extensions: [...mountedAmigaFloppyExtensions, '.zip'],
+    maxDiscs: mountedAmigaMaxDiscs,
+    revisionTag: 'mounted-amiga-m3u-v1',
+  },
+  psx: {
+    core: 'pcsx_rearmed',
+    extension: '.chd',
+    extensions: ['.chd'],
+    maxDiscs: mountedPlaylistMaxDiscs,
+    revisionTag: 'mounted-psx-m3u-v1',
+  },
 }
 
 export interface MountedPlaylistState {
@@ -122,6 +147,7 @@ export interface MountedSource extends MountedMediaFile {
   artworkMatch?: { name: string; shortName?: string }
   artworkTarget?: string
   catalogMatch?: { id: string; name: string; shortName?: string }
+  groupedBy?: string
   manualMetadataFields?: MountedMetadataField[]
   identification?: MountedIdentification
   pbpEndPatch?: MountedPbpEndPatch
@@ -136,7 +162,6 @@ export function getMountedManualMetadataFields(source: MountedSource) {
 
 export const mountedFilePrefix = 'mounted/'
 export const mountedPlaylistMaxBytes = 64 * 1024
-export const mountedPlaylistMaxDiscs = 8
 export const mountedRevisionPattern = /^[a-f0-9]{64}$/u
 
 export function isMountedFileId(id: string) {
@@ -162,6 +187,7 @@ const systemAliases: Record<string, PlatformName> = {
   amiga500: 'amiga',
   amiga600: 'amiga',
   amiga1200: 'amiga',
+  amigacd32: 'amiga',
   amigawhdload: 'amiga',
   coleco: 'colecovision',
   'commodore amiga': 'amiga',
@@ -204,6 +230,16 @@ export function hasMountedCatalogScope(platform: PlatformName, sourcePath: strin
   return platform !== 'pcengine' || (system !== 'pcenginecd' && system !== 'supergrafx')
 }
 
+export type MountedCatalogPlatform = PlatformName | 'amigacd32'
+
+export function getMountedCatalogPlatform(platform: PlatformName, sourcePath = ''): MountedCatalogPlatform {
+  return platform === 'amiga' && sourcePath.split('/', 1)[0].toLowerCase() === 'amigacd32' ? 'amigacd32' : platform
+}
+
+export function getMountedLibretroName(platform: MountedCatalogPlatform) {
+  return platform === 'amigacd32' ? 'Commodore - CD32' : platformMap[platform].libretroName
+}
+
 const knownRomExtensions = new Set([
   ...Object.values(platformMap).flatMap((platform) => platform.fileExtensions),
   '.7z',
@@ -218,8 +254,24 @@ export function isMountedPsxPbp(platform: PlatformName, extension: string) {
   return platform === 'psx' && extension.toLowerCase() === '.pbp'
 }
 
-export function getMountedFormat(platform: PlatformName, extension: string) {
+export function getMountedFormat(platform: PlatformName, extension: string, system = '') {
   const ext = extension.toLowerCase()
+  if (platform === 'amiga') {
+    if (ext === '.ipf') {
+      return {
+        supported: false,
+        unsupportedReason: 'IPF disks require CAPSIMG, which is not available in the browser version of PUAE.',
+      }
+    }
+    if (
+      mountedAmigaFloppyExtensions.includes(ext) ||
+      ext === '.hdf' ||
+      ext === '.hdz' ||
+      ((ext === '.chd' || ext === '.iso') && getMountedCatalogPlatform(platform, system) === 'amigacd32')
+    ) {
+      return { supported: true }
+    }
+  }
   if (
     platformMap[platform].fileExtensions.includes(ext) ||
     (ext === '.m3u' && mountedPlaylistFormats[platform]) ||
@@ -232,7 +284,7 @@ export function getMountedFormat(platform: PlatformName, extension: string) {
       supported: false,
       unsupportedReason:
         platform === 'amiga'
-          ? 'This mounted disc/playlist format is not supported. Amiga M3U playlists must list only ADFs. No source conversion is performed.'
+          ? 'Use a floppy M3U playlist or a standalone CHD or ISO under amigacd32. No source conversion is performed.'
           : 'This mounted disc/playlist format is not supported. PlayStation mounts accept standalone CHD, compatible single-disc PBP, or M3U listing only CHDs. No source conversion is performed.',
     }
   }

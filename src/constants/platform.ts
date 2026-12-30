@@ -21,6 +21,11 @@ interface BasePlatform {
   libretroName: string
 }
 
+export const amigaCD32Bioses = [
+  { md5: '5f8924d013dd57a89cf349f4cdedc6b1', name: 'kick40060.CD32' },
+  { md5: 'bb72565701b1b6faece07d68ea5da639', name: 'kick40060.CD32.ext' },
+]
+
 // This link can be used as a reference for the map, but they may be not identical.
 // https://github.com/RetroPie/RetroPie-Setup/blob/master/platforms.cfg
 const basePlatformMap = {
@@ -33,6 +38,7 @@ const basePlatformMap = {
       { md5: 'b7cc148386aa631136f510cd29e42fc3', name: 'kick39106.A1200' },
       { md5: '646773759326fbac3b2311fd8c8793ee', name: 'kick40068.A1200' },
       { md5: '9bdedde6a4f33555b4a270c8ca53297d', name: 'kick40068.A4000' },
+      ...amigaCD32Bioses,
       { name: 'WHDLoad' },
     ],
     cores: ['puae'],

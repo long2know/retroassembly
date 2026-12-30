@@ -3,8 +3,11 @@ import { open, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import { getDirectories } from '#@/constants/env.ts'
-import type { MountedMatchCandidate } from '#@/constants/mounted-library.ts'
-import { platformMap, type PlatformName } from '#@/constants/platform.ts'
+import {
+  getMountedLibretroName,
+  type MountedCatalogPlatform,
+  type MountedMatchCandidate,
+} from '#@/constants/mounted-library.ts'
 import { getMountedLibrary, MountedRepairError } from './mounted-library-runtime.ts'
 import { assertMountedMetadataNetworkAllowed, readMountedProviderBytes } from './mounted-provider.ts'
 
@@ -50,8 +53,8 @@ interface CatalogEntry {
 }
 
 type Catalog = Map<string, CatalogEntry>
-const cachedCatalogs = new Map<PlatformName, Catalog>()
-const pendingCatalogs = new Map<PlatformName, Promise<Catalog>>()
+const cachedCatalogs = new Map<MountedCatalogPlatform, Catalog>()
+const pendingCatalogs = new Map<MountedCatalogPlatform, Promise<Catalog>>()
 
 function normalize(name: string) {
   return (
@@ -63,7 +66,7 @@ function normalize(name: string) {
   )
 }
 
-function catalogEntry(platform: PlatformName, record: z.infer<typeof recordSchema>): CatalogEntry {
+function catalogEntry(platform: MountedCatalogPlatform, record: z.infer<typeof recordSchema>): CatalogEntry {
   const { name } = record
   const shortName = platform === 'arcade' && record.rom_name ? path.posix.parse(record.rom_name).name : undefined
   const normalizedName = normalize(name).join(' ')
@@ -94,8 +97,8 @@ function catalogEntry(platform: PlatformName, record: z.infer<typeof recordSchem
   }
 }
 
-async function loadCatalog(platform: PlatformName) {
-  const system = platformMap[platform].libretroName
+async function loadCatalog(platform: MountedCatalogPlatform) {
+  const system = getMountedLibretroName(platform)
   const url = `https://raw.githubusercontent.com/libretro/libretro-database/${revision}/rdb/${encodeURIComponent(system)}.rdb`
   assertMountedMetadataNetworkAllowed()
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
@@ -144,7 +147,7 @@ async function loadCatalog(platform: PlatformName) {
   }
 }
 
-async function getCatalog(platform: PlatformName) {
+async function getCatalog(platform: MountedCatalogPlatform) {
   assertMountedMetadataNetworkAllowed()
   const cached = cachedCatalogs.get(platform)
   if (cached) {
@@ -200,7 +203,7 @@ function scoreAlias(alias: string, tokens: string[], query: string) {
   return tokens.every((token) => alias.includes(token)) ? 1 : 0
 }
 
-export async function searchMountedCatalog(platform: PlatformName, query: string) {
+export async function searchMountedCatalog(platform: MountedCatalogPlatform, query: string) {
   const tokens = normalize(query)
   if (!tokens.length) {
     return []
@@ -225,7 +228,7 @@ export async function searchMountedCatalog(platform: PlatformName, query: string
     .map(({ candidate }) => candidate)
 }
 
-export async function getMountedCatalogEntry(platform: PlatformName, candidateId: string) {
+export async function getMountedCatalogEntry(platform: MountedCatalogPlatform, candidateId: string) {
   const catalog = await getCatalog(platform)
   const entry = catalog.get(candidateId)
   if (!entry) {

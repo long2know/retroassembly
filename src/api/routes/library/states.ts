@@ -1,7 +1,7 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { mountedPlaylistMaxDiscs, mountedRevisionPattern } from '#@/constants/mounted-library.ts'
+import { mountedAmigaMaxDiscs, mountedRevisionPattern } from '#@/constants/mounted-library.ts'
 import { deleteStates } from '#@/controllers/states/delete-states.ts'
 import { createState } from '../../../controllers/states/create-state.ts'
 import { getStates } from '../../../controllers/states/get-states.ts'
@@ -37,7 +37,7 @@ export const states = new Hono()
           .string()
           .regex(/^[1-9]\d?$/u)
           .transform(Number)
-          .pipe(z.number().max(mountedPlaylistMaxDiscs))
+          .pipe(z.number().max(mountedAmigaMaxDiscs))
           .optional(),
         playlistRevision: z.string().regex(mountedRevisionPattern).optional(),
         rom: z.string(),
