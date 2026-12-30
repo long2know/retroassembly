@@ -25,6 +25,7 @@ export const cores = {
   pcsx_rearmed: { displayName: 'PCSX ReARMed' },
   picodrive: { displayName: 'PicoDrive' },
   prosystem: { displayName: 'ProSystem' },
+  puae: { displayName: 'PUAE' },
   quicknes: { displayName: 'QuickNES' },
   snes9x: { displayName: 'Snes9x' },
   snes9x2002: { displayName: 'Snes9x 2002' },

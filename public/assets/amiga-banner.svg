@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 310 64">
+  <rect width="310" height="64" rx="8" fill="#303960"/>
+  <path d="m10 50 36-36" stroke="#e56351" stroke-width="8"/>
+  <path d="m23 50 36-36" stroke="#efaf44" stroke-width="8"/>
+  <path d="m36 50 36-36" stroke="#62cba6" stroke-width="8"/>
+  <text x="90" y="50" font-family="sans-serif" font-size="49" font-weight="700" letter-spacing="5" fill="#fff">AMIGA</text>
+</svg>

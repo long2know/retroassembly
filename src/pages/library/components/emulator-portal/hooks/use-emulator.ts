@@ -27,6 +27,7 @@ import {
   syncInGameSave,
 } from '#@/pages/library/utils/in-game-save.ts'
 import { prepareMountedPlaylist } from '#@/pages/library/utils/mounted-playlist.ts'
+import { preparePuaeMedia, puaeConfig, startPuae } from '#@/pages/library/utils/puae.ts'
 import { focus, offCancel, onCancel } from '#@/pages/library/utils/spatial-navigation.ts'
 import { getCDNUrl } from '#@/utils/isomorphic/cdn.ts'
 import { getGlobalCSSVars } from '#@/utils/isomorphic/misc.ts'
@@ -100,6 +101,7 @@ export function useEmulator() {
     () => ({
       bios,
       core,
+      ...(core === 'puae' && { onLaunch: startPuae }),
       retroarchConfig: {
         ...defaultRetroarchConfig,
         ...preference.input.keyboardMapping,
@@ -111,8 +113,14 @@ export function useEmulator() {
         rewind_enable: preference.emulator.platform[rom.platform].rewindEnabled,
         run_ahead_enabled: !['mupen64plus_next', 'pcsx_rearmed'].includes(core),
         video_smooth: preference.emulator.videoSmooth,
+        ...(core === 'puae' && {
+          rewind_enable: false,
+          run_ahead_enabled: false,
+          system_directory: '/home/web_user/retroarch/userdata/system',
+        }),
       },
-      retroarchCoreConfig: preference.emulator.core[core],
+      retroarchCoreConfig:
+        core === 'puae' ? puaeConfig(preference.emulator.core.puae, bios.length > 0) : preference.emulator.core[core],
       rom: romObject,
       shader,
       state: !playlist && resumeState?.fileId ? getFileUrl(resumeState.fileId) : undefined,
@@ -145,7 +153,16 @@ export function useEmulator() {
         const emulator = await mountedPbp.prepare(key.options, romObject.fileName)
         return { digest: undefined, emulator, playlistPlayback: undefined }
       }
-      return await prepareDirectGame(key.options, key.cartridge)
+      const result = await prepareDirectGame(key.options, key.cartridge)
+      if (key.options.core === 'puae') {
+        try {
+          await preparePuaeMedia(result.emulator)
+        } catch (error) {
+          result.emulator.exit()
+          throw error
+        }
+      }
+      return result
     },
   )
 

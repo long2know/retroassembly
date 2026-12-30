@@ -7,6 +7,7 @@ export default defineConfig({
   testDir: '.',
   testMatch: [
     'mounted-library.spec.ts',
+    'mounted-platform-amiga.spec.ts',
     'mounted-psx-playlist.spec.ts',
     'nes-in-game-save-sync.spec.ts',
     'per-game-emulator.spec.ts',

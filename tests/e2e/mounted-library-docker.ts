@@ -5,6 +5,7 @@ import fs from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
+import { writeSyntheticAmigaMount } from './fixtures/synthetic-amiga.ts'
 import {
   createSyntheticBatteryNesRom,
   createSyntheticNesRom,
@@ -154,6 +155,7 @@ try {
   await fs.writeFile(path.join(romDirectory, 'ignored.txt'), 'Not a supported game\n')
   await writeSyntheticPlatformFilterMount(romDirectory)
   await writeSyntheticPsxMount(romRoot)
+  await writeSyntheticAmigaMount(romRoot)
   const before = { bios: await snapshot(biosRoot), roms: await snapshot(romRoot) }
   report.sourceBefore = before
   report.imageId = docker('image', 'inspect', image, '--format', '{{.Id}}')

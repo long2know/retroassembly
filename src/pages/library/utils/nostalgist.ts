@@ -2,6 +2,7 @@ import { BlobReader, BlobWriter, ZipReader } from '@zip.js/zip.js'
 import { isBrowser } from 'es-toolkit'
 import { Nostalgist } from 'nostalgist'
 import { cdnHost } from '#@/utils/isomorphic/cdn.ts'
+import { extractPuaeCore } from './puae.ts'
 
 const extractCache = new Map<string, ReturnType<typeof extractCore>>()
 
@@ -26,6 +27,9 @@ function getCoreCDNUrl(core: string) {
 }
 
 async function extractCore(core: string) {
+  if (core === 'puae') {
+    return await extractPuaeCore()
+  }
   const url = getCoreCDNUrl(core)
   const response = await fetch(url)
   const blob = await response.blob()
@@ -56,9 +60,11 @@ async function extractCoreWithCache(core: string) {
   }
   const promise = extractCore(core)
   extractCache.set(core, promise)
-  const result = await promise
-  extractCache.delete(core)
-  return result
+  try {
+    return await promise
+  } finally {
+    extractCache.delete(core)
+  }
 }
 
 const style: Partial<CSSStyleDeclaration> = {

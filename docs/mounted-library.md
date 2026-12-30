@@ -39,6 +39,31 @@ and use opaque source IDs rather than accepting host paths.
 Game links carry an opaque `rom_id` query parameter so identical relative names
 in different aliased system directories cannot select the wrong game.
 
+### Commodore Amiga (experimental)
+
+Keep your existing ROM root mounted read-only. Add an `amiga/` directory inside
+that root, for example `/app/roms/amiga/Homebrew/Signal.adf` in the Compose
+container. Subdirectories are scanned. `Amiga500`, `Amiga600`, `Amiga1200`,
+`AmigaWHDLoad`, `Commodore Amiga` and `WHDLoad` are also recognized without
+renaming existing folders. Use **Settings → ROM / Metadata → Scan ROM folders**
+or wait for the scheduled scan. If you previously saved a platform filter,
+enable Amiga in the Library settings.
+
+Standalone `.adf` disks are identified by content. `.zip` and `.lha`
+installations stay intact: identification falls back to the archive name,
+not the first nested disk or slave file. Use an installed WHDLoad game
+including its `.slave` and data, not the installer alone. Indexing is not
+proof of boot compatibility. Some titles require matching firmware, and
+multiple separate floppies are not automatically combined into a set.
+
+The first implementation targets ADF playback. The browser fetches pinned,
+integrity-checked PUAE and 7-Zip WebAssembly assets from the CDN, then uses
+Nostalgist with an A1200 and the built-in AROS replacement by default.
+Rewind and run-ahead are disabled for this core. Mounted ZIP/LHA discovery
+and intact delivery are covered separately from WHDLoad boot, which remains
+experimental. The Docker acceptance fixture boots an original ADF program
+and checks for its teal display, not just an emulator canvas.
+
 ## Data, scans, and privacy
 
 Mounted ROM rows have a nullable owner and an explicit `mountedSource` record;

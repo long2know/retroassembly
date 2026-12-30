@@ -2,6 +2,7 @@ import { capitalize, trim } from 'es-toolkit'
 import { parse } from 'goodcodes-parser'
 import { Nostalgist } from 'nostalgist'
 import { platformMap } from '../../constants/platform.ts'
+import { withBasePath } from '../isomorphic/base-url.ts'
 import { getCDNUrl, libretroThumbnailsHost } from '../isomorphic/cdn.ts'
 
 type LibretroThumbnailType = 'boxart' | 'logo' | 'snap' | 'title'
@@ -73,28 +74,35 @@ export function getRomLibretroThumbnail(
   return getLibretroThumbnail({ host, name, platform, type })
 }
 
+function platformAsset(platform: string, group: string, extension: string) {
+  if (platform === 'amiga') {
+    return withBasePath(group === 'logos' ? '/assets/amiga-banner.svg' : '/assets/amiga.svg')
+  }
+  return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/${group}/${platform}.${extension}`)
+}
+
 export function getPlatformIcon(platform: string) {
-  return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/icons/${platform}.png`)
+  return platformAsset(platform, 'icons', 'png')
 }
 
 export function getPlatformGameIcon(platform: string) {
-  return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/contents/${platform}.svg`)
+  return platformAsset(platform, 'contents', 'svg')
 }
 
 export function getPlatformBanner(platform: string) {
-  return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/logos/${platform}.svg`)
+  return platformAsset(platform, 'logos', 'svg')
 }
 
 export function getPlatformDevicePhoto(platform: string) {
-  return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/photos/${platform}.png`)
+  return platformAsset(platform, 'photos', 'png')
 }
 
 export function getPlatformDeviceBackground(platform: string) {
-  return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/backgrounds/${platform}.png`)
+  return platformAsset(platform, 'backgrounds', 'png')
 }
 
 export function getPlatformBluredBackground(platform: string) {
-  return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/blured-backgrounds/${platform}.jpg`)
+  return platformAsset(platform, 'blured-backgrounds', 'jpg')
 }
 
 export function getRomGoodcodes(rom: {
