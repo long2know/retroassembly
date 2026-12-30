@@ -16,6 +16,7 @@ import { nestopiaOptions } from './nestopia.ts'
 import { pcsxRearmedOptions } from './pcsx-rearmed.ts'
 import { picodriveOptions } from './picodrive.ts'
 import { prosystemOptions } from './prosystem.ts'
+import { puaeOptions } from './puae.ts'
 import { quicknesOptions } from './quicknes.ts'
 import { snes9xOptions } from './snes9x.ts'
 import { stella2014Options } from './stella2014.ts'
@@ -40,6 +41,7 @@ export const coreOptionsMap = {
   pcsx_rearmed: pcsxRearmedOptions,
   picodrive: picodriveOptions,
   prosystem: prosystemOptions,
+  puae: puaeOptions,
   quicknes: quicknesOptions,
   snes9x: snes9xOptions,
   stella2014: stella2014Options,

@@ -186,6 +186,9 @@ export async function getMountedIdentification(rom: MountedRom, root?: MountedRo
     version: 1,
   }
   const extension = path.posix.extname(rom.fileName).toLowerCase()
+  if (rom.platform === 'amiga' && (extension === '.zip' || extension === '.lha')) {
+    return { ...base, error: 'Amiga archives can contain a complete WHDLoad installation; filename fallback only' }
+  }
   if (source.unsupportedReason || containerExtensions.has(extension)) {
     return {
       ...base,

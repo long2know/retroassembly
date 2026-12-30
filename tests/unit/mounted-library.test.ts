@@ -648,6 +648,42 @@ await describe('mounted shared library', async () => {
     assert.notEqual(anonymous.status, 200)
   })
 
+  await it('indexes Amiga disks and serves WHDLoad packages intact without selecting an archive member', async (t) => {
+    const disk = 'synthetic floppy image'
+    const zip = await createSyntheticZip({
+      'Orbit/Data/Intro.adf': 'a disk in the installation, not the game identity',
+      'Orbit/Orbit.info': 'icon',
+      'Orbit/Orbit.slave': 'synthetic loader',
+    })
+    const f = await fixture(t, {
+      'roms/amiga/Disks/Signal.AdF': disk,
+      'roms/Amiga/WHDLoad/Orbit.ZIP': zip,
+      'roms/Amiga500/Signal.adf': disk,
+      'roms/AMIGA1200/Relay.LHA': 'synthetic archive',
+      'roms/WHDLoad/Orbit.zip': zip,
+    })
+    const before = await sourceSnapshot(f.roms)
+    const status = await f.mounted.scan()
+    assert.deepEqual(status.platforms, [{ indexed: 5, platform: 'amiga', unsupported: 0 }])
+    const rows = await f.library.select().from(romTable)
+    const floppy = rows.find((rom) => rom.fileName === 'Disks/Signal.AdF')
+    const installed = rows.find((rom) => rom.fileName === 'WHDLoad/Orbit.ZIP')
+    const lha = rows.find((rom) => rom.fileName === 'Relay.LHA')
+    assert.ok(floppy && installed && lha)
+    const identification = await getMountedIdentification(floppy, f.configuration.roms)
+    assert.equal(identification.md5, createHash('md5').update(disk).digest('hex'))
+    for (const rom of [installed, lha]) {
+      const result = await getMountedIdentification(rom, f.configuration.roms)
+      assert.equal(result.mode, 'name-only')
+      assert.equal(result.name, path.posix.basename(rom.fileName))
+      assert.equal(result.payloadName, undefined)
+      assert.equal(result.md5, undefined)
+    }
+    const response = await expectStatus(f.request(`/roms/${installed.id}/content`, {}, 'bob'), 200)
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), zip)
+    assert.deepEqual(await sourceSnapshot(f.roms), before)
+  })
+
   await it('reconciles idempotently, invalidates same-path replacements, and preserves rows after incomplete scans', async (t) => {
     const f = await fixture(t)
     const [original] = await f.library.select().from(romTable)

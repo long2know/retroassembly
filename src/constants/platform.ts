@@ -24,6 +24,27 @@ interface BasePlatform {
 // This link can be used as a reference for the map, but they may be not identical.
 // https://github.com/RetroPie/RetroPie-Setup/blob/master/platforms.cfg
 const basePlatformMap = {
+  amiga: {
+    bioses: [
+      { md5: '85ad74194e87c08904327de1a9443b7a', name: 'kick33180.A500' },
+      { md5: '82a21c1890cae844b3df741f2762d48d', name: 'kick34005.A500' },
+      { md5: 'dc10d7bdd1b6f450773dfb558477c230', name: 'kick37175.A500' },
+      { md5: 'e40a5dfb3d017ba8779faba30cbd1c8e', name: 'kick40063.A600' },
+      { md5: 'b7cc148386aa631136f510cd29e42fc3', name: 'kick39106.A1200' },
+      { md5: '646773759326fbac3b2311fd8c8793ee', name: 'kick40068.A1200' },
+      { md5: '9bdedde6a4f33555b4a270c8ca53297d', name: 'kick40068.A4000' },
+    ],
+    cores: ['puae'],
+    displayNameI18nKey: 'platform.amiga',
+    fileExtensions: ['.adf', '.zip', '.lha'],
+    info: {
+      developer: 'Commodore',
+      manufacturer: 'Commodore',
+      notesI18nKey: 'platform.amigaNote',
+      releaseDate: '1985-07-23T00:00:00-04:00',
+    },
+    libretroName: 'Commodore - Amiga',
+  },
   arcade: {
     bioses: [
       { name: 'bubsys.zip' },

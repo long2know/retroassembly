@@ -4,8 +4,11 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { MountedLibraryStatus, MountedSource } from '../../src/constants/mounted-library.ts'
+import { syntheticAmigaRomCount } from './fixtures/synthetic-amiga.ts'
 import { syntheticNesRomCount } from './fixtures/synthetic-nes.ts'
 import { syntheticPsxRomCount } from './fixtures/synthetic-psx.ts'
+
+const mountedRomCount = syntheticAmigaRomCount + syntheticNesRomCount + syntheticPsxRomCount
 
 interface Rom {
   fileId: string
@@ -295,11 +298,11 @@ test('mounted sources remain immutable through content matching, settings, brows
       },
       { timeout: 30_000 },
     )
-    .toBe(syntheticNesRomCount + syntheticPsxRomCount)
+    .toBe(mountedRomCount)
   const firstScan = await page.request.post(appPath('/api/v1/mounted-library'))
   expect(firstScan.status()).toBe(200)
   const firstStatus = await page.request.get(appPath('/api/v1/mounted-library'))
-  expect(await firstStatus.json()).toMatchObject({ indexed: syntheticNesRomCount + syntheticPsxRomCount })
+  expect(await firstStatus.json()).toMatchObject({ indexed: mountedRomCount })
 
   async function findRom() {
     const response = await page.request.get(appPath('/api/v1/roms/search?query=Immutable%20Pulse'))
@@ -515,7 +518,7 @@ test('mounted sources remain immutable through content matching, settings, brows
   await expect(settings.getByRole('checkbox', { exact: true, name: 'NES' })).toBeChecked()
   const enabledPreferences = await page.request.get(appPath('/api/v1/preference'))
   const { ui }: { ui: { platforms: string[] } } = await enabledPreferences.json()
-  expect(ui.platforms.toSorted()).toEqual(['nes', 'psx'])
+  expect(ui.platforms.toSorted()).toEqual(['amiga', 'nes', 'psx'])
   const counts = await mountedStatus()
   expect(
     counts.platforms.find(function nes(platform) {
@@ -642,7 +645,7 @@ test('mounted sources remain immutable through content matching, settings, brows
   await metadataIdle()
   expect(providerMatches(provider)).toBe(beforeExplicitScanMatches)
   const scanStatus = await mountedStatus()
-  expect(scanStatus.indexed).toBe(syntheticNesRomCount + syntheticPsxRomCount)
+  expect(scanStatus.indexed).toBe(mountedRomCount)
   expect(await identificationCache()).toEqual(initialIdentification)
   expect(await findRom()).toMatchObject({
     gameBoxartFileIds: coverFileId,
@@ -709,7 +712,7 @@ test('mounted sources remain immutable through content matching, settings, brows
       await expect(game).toHaveCount(0)
       const rescan = await page.request.post(appPath('/api/v1/mounted-library'))
       expect(rescan.status(), await rescan.text()).toBe(200)
-      expect(await rescan.json()).toMatchObject({ indexed: syntheticNesRomCount - 1 + syntheticPsxRomCount })
+      expect(await rescan.json()).toMatchObject({ indexed: mountedRomCount - 1 })
 
       const visitor = await browser.newContext({ baseURL: deployment.origin })
       const hiddenPath = appPath('/api/v1/mounted-library/hidden')

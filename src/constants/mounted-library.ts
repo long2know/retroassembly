@@ -147,7 +147,12 @@ export function isCompatiblePlaylistState(playlist?: MountedPlaylist, state?: Mo
 }
 
 const systemAliases: Record<string, PlatformName> = {
+  amiga500: 'amiga',
+  amiga600: 'amiga',
+  amiga1200: 'amiga',
+  amigawhdload: 'amiga',
   coleco: 'colecovision',
+  'commodore amiga': 'amiga',
   famicom: 'nes',
   fbneo: 'arcade',
   gameboy: 'gb',
@@ -169,6 +174,7 @@ const systemAliases: Record<string, PlatformName> = {
   supergrafx: 'pcengine',
   tg16: 'pcengine',
   virtualboy: 'vb',
+  whdload: 'amiga',
   ws: 'wonderswan',
   wsc: 'wonderswancolor',
 }

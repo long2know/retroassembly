@@ -66,7 +66,7 @@ export function GameButtons({ gameCorePreference }: Readonly<{ gameCorePreferenc
             />
           </div>
         ) : null}
-        {['psx', 'n64'].includes(rom.platform) ? (
+        {['amiga', 'psx', 'n64'].includes(rom.platform) ? (
           <div className='mt-1 text-sm opacity-60'>
             {t('platform.emulationExperimental', { platform: platformName })}
           </div>

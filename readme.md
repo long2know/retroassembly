@@ -143,6 +143,7 @@ RetroAssembly aims to support a wide range of vintage gaming systems. Emulation 
 | Atari Lynx                              | `mednafen_lynx`                                    |
 | Channel F                               | `freechaf`                                         |
 | ColecoVision                            | `gearcoleco`                                       |
+| Commodore Amiga (experimental)          | `puae`                                             |
 | Famicom Disk System                     | `fceumm`, `nestopia`                               |
 | Game & Watch                            | `gw`                                               |
 | Game Boy                                | `mgba`, `gearboy`, `gambatte`, `tgbdual`           |

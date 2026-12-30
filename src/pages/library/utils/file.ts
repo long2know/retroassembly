@@ -32,7 +32,7 @@ export async function getROMMd5(file: File, platform: string) {
     return
   }
 
-  if (platform === 'arcade') {
+  if (platform === 'arcade' || platform === 'amiga') {
     return getFileMd5(file)
   }
 
