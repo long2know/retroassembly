@@ -27,6 +27,7 @@ import { z } from 'zod'
 import { app as api } from '#@/api/app.ts'
 import { inGameSaveAccountHeader, inGameSaveSize } from '#@/constants/in-game-save.ts'
 import { getMountedFormat, mountedPlaylistMaxBytes, resolveMountedPlatform } from '#@/constants/mounted-library.ts'
+import { platformMap } from '#@/constants/platform.ts'
 import { getRomPlayback } from '#@/controllers/preference/rom-core-preference.ts'
 import {
   favoriteTable,
@@ -160,16 +161,22 @@ async function seedLegacyHiddenRom(library: ReturnType<typeof createDrizzle>['li
   await library.update(romTable).set({ status: statusEnum.deleted }).where(eq(romTable.id, id))
 }
 
-function playlistSaveForm(romId: string, type: 'auto' | 'manual', binding?: { disc: string; revision: string }) {
+function playlistSaveForm(
+  romId: string,
+  type: 'auto' | 'manual',
+  { core = 'pcsx_rearmed', disc, revision }: { core?: string; disc?: string; revision?: string } = {},
+) {
   const body = new FormData()
-  body.set('core', 'pcsx_rearmed')
+  body.set('core', core)
   body.set('rom', romId)
   body.set('state', new File(['state'], 'fixture.state'))
   body.set('thumbnail', new File(['thumbnail'], 'fixture.png'))
   body.set('type', type)
-  if (binding) {
-    body.set('disc', binding.disc)
-    body.set('playlistRevision', binding.revision)
+  if (disc !== undefined) {
+    body.set('disc', disc)
+  }
+  if (revision !== undefined) {
+    body.set('playlistRevision', revision)
   }
   return { body, method: 'POST' }
 }
@@ -1254,6 +1261,64 @@ await describe('mounted shared library', async () => {
     assert.deepEqual(await sourceSnapshot(f.bios), before)
   })
 
+  await it('requires a matching checksum to map Amiga Forever names to canonical Kickstarts', async (t) => {
+    const relative = 'nested/AMIGA-OS-310-A1200.ROM'
+    const synthetic = 'not a Kickstart'
+    const f = await fixture(t, {
+      [`bios/${relative}`]: synthetic,
+      'bios/rom.key': 'not a supported BIOS',
+      'bios/something-else.rom': synthetic,
+      'roms/amiga/Signal.adf': 'synthetic disk',
+    })
+    const before = await sourceSnapshot(f.bios)
+    const fileId = getMountedFileId('bios', relative)
+    const url = `/files/${encodeURIComponent(fileId)}`
+    assert.deepEqual(f.mounted.getBioses('amiga'), [])
+    assert.ok(
+      f.mounted.getStatus().warnings.some((message) => message.includes('checksum does not match kick40068.A1200')),
+    )
+    await expectStatus(f.request(url), 404)
+
+    const requirement = platformMap.amiga.bioses?.find(({ name }) => name === 'kick40068.A1200')
+    assert.ok(requirement)
+    t.mock.property(requirement, 'md5', createHash('md5').update(synthetic).digest('hex'))
+    const status = await f.mounted.scan()
+    assert.equal(status.biosCount, 1)
+    assert.deepEqual(f.mounted.getBioses('amiga'), [{ fileId, fileName: 'kick40068.A1200', mounted: true }])
+    const bios = await expectStatus(f.request(url, {}, 'bob'), 200)
+    assert.equal(await bios.text(), synthetic)
+    for (const name of ['rom.key', 'something-else.rom']) {
+      await expectStatus(f.request(`/files/${encodeURIComponent(getMountedFileId('bios', name))}`), 404)
+    }
+    assert.deepEqual(await sourceSnapshot(f.bios), before)
+  })
+
+  await it('serves only the declared nested WHDLoad executable by opaque BIOS ID', async (t) => {
+    const relative = 'Custom/Amiga/C/whdload'
+    const bytes = Uint8Array.of(0, 1, 2, 3, 255)
+    const f = await fixture(t, {
+      [`bios/${relative}`]: bytes,
+      'bios/Amiga/WHDLoad.exe': 'not an exact name',
+      'bios/Amiga/WHDLoad.key': 'not a BIOS',
+      'roms/Amiga/Relay.lha': 'synthetic archive',
+    })
+    const before = await sourceSnapshot(f.bios)
+    const fileId = getMountedFileId('bios', relative)
+    const url = `/files/${encodeURIComponent(fileId)}`
+    assert.deepEqual(f.mounted.getBioses('amiga'), [{ fileId, fileName: 'WHDLoad', mounted: true }])
+    const response = await expectStatus(f.request(url, {}, 'bob'), 200)
+    assert.equal(response.headers.get('Cache-Control'), 'private, no-store')
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes)
+    for (const name of ['Amiga/WHDLoad.exe', 'Amiga/WHDLoad.key']) {
+      await expectStatus(f.request(`/files/${encodeURIComponent(getMountedFileId('bios', name))}`), 404)
+    }
+    await expectStatus(f.request(url, {}, ''), 400)
+    await expectStatus(f.request('/preference/bioses?platform=amiga&file_name=WHDLoad', { method: 'DELETE' }), 403)
+    assert.deepEqual(await sourceSnapshot(f.bios), before)
+    await writeFile(path.join(f.bios, relative), 'replaced binary')
+    await expectStatus(f.request(url), 409)
+  })
+
   await it('closes mounted BIOS handles after responses, HEAD probes, stream cancellation, and request aborts', async (t) => {
     const palette = new Uint8Array(192).fill(37)
     const f = await fixture(t, { ...defaultFiles, 'bios/nes.pal': palette })
@@ -1964,6 +2029,186 @@ await describe('mounted shared library', async () => {
     assert.equal(signal.aborted, true)
   })
 
+  await it('accepts only explicit lists of two to eight distinct local ADFs on Amiga mounts', async (t) => {
+    const invalid = {
+      archive: ['Install.zip', 'Format'],
+      case: ['Parts/1.adf', 'Missing'],
+      chd: ['First.chd', 'Format'],
+      duplicate: ['Parts/0.ADF', 'Duplicate'],
+      hardlink: ['Same.adf', 'Duplicate'],
+      installed: ['Install.lha', 'Format'],
+      linked: ['Link.adf', 'Missing'],
+      nested: ['Valid.M3U', 'Format'],
+      outside: ['../Elsewhere.adf', 'Path'],
+      url: ['https://fixture.invalid/File.adf', 'Path'],
+    } as const
+    const disks = Array.from({ length: 9 }, (_, index) => `Parts/${index}.ADF`)
+    const f = await fixture(t, {
+      ...Object.fromEntries(disks.map((name) => [`roms/Amiga1200/Set/${name}`, name])),
+      ...Object.fromEntries(
+        Object.entries(invalid).map(([name, [line]]) => [`roms/Amiga1200/Set/${name}.m3u`, `Parts/0.ADF\n${line}\n`]),
+      ),
+      'roms/Amiga1200/Elsewhere.adf': 'outside playlist folder',
+      'roms/Amiga1200/Set/Install.lha': 'intact LHA',
+      'roms/Amiga1200/Set/Install.zip': 'intact ZIP',
+      'roms/Amiga1200/Set/One.m3u': 'Parts/0.ADF',
+      'roms/Amiga1200/Set/Too many.m3u': disks.join('\n'),
+      'roms/Amiga1200/Set/Valid.M3U': `\uFEFF#EXTM3U\r\n\r\n${disks.slice(0, 8).join('\r\n')}`,
+      'roms/ps1/Not ADF.m3u': 'First.adf\nSecond.adf',
+    })
+    const folder = path.join(f.roms, 'Amiga1200/Set')
+    await link(path.join(folder, disks[0]), path.join(folder, 'Same.adf'))
+    await symlink(path.join(folder, disks[1]), path.join(folder, 'Link.adf'))
+    const before = await sourceSnapshot(f.roms)
+    await f.mounted.scan()
+    const rows = f.library.select().from(romTable).all()
+    const valid = rows.find(({ fileName }) => fileName === 'Set/Valid.M3U')
+    assert.ok(valid?.mountedSource?.playlist)
+    assert.deepEqual(
+      valid.mountedSource.playlist.discs.map(({ path }) => path),
+      disks.slice(0, 8).map((name) => `Amiga1200/Set/${name}`),
+    )
+    const identity = await getMountedIdentification(valid, f.configuration.roms)
+    assert.equal(identity.mode, 'name-only')
+    assert.equal(identity.name, 'Valid.M3U')
+    assert.equal(identity.md5, undefined)
+    await f.library
+      .update(romTable)
+      .set({
+        gameName: 'My playlist',
+        mountedSource: {
+          ...valid.mountedSource,
+          identification: identity,
+          metadata: 'manual',
+          playlist: undefined,
+          unsupportedReason: 'Previously unsupported playlist',
+        },
+      })
+      .where(eq(romTable.id, valid.id))
+    await f.mounted.scan()
+    const upgraded = f.library.select().from(romTable).where(eq(romTable.id, valid.id)).get()
+    assert.equal(upgraded?.gameName, 'My playlist')
+    assert.deepEqual(upgraded?.mountedSource?.identification, identity)
+    assert.deepEqual(upgraded?.mountedSource?.playlist, valid.mountedSource.playlist)
+    assert.equal(upgraded?.mountedSource?.unsupportedReason, undefined)
+    assert.equal(rows.filter(({ mountedSource }) => mountedSource?.playlist).length, 1)
+    assert.equal(rows.filter(({ fileName }) => fileName.startsWith('Set/Parts/')).length, 9)
+    for (const [name, [, code]] of Object.entries(invalid)) {
+      const row = rows.find(({ fileName }) => fileName === `Set/${name}.m3u`)
+      assert.ok(row?.mountedSource?.unsupportedReason, name)
+      assert.deepEqual(row.mountedSource.playlistIssue, { code, line: 2 }, name)
+      assert.doesNotMatch(row.mountedSource.unsupportedReason, /chd/iu)
+      await expectStatus(f.request(`/roms/${row.id}/discs/1?revision=${valid.mountedSource.playlist.revision}`), 404)
+    }
+    const single = rows.find(({ fileName }) => fileName === 'Set/One.m3u')
+    assert.ok(single)
+    assert.match(single.mountedSource?.unsupportedReason || '', /at least two different ADF/u)
+    const excess = rows.find(({ fileName }) => fileName === 'Set/Too many.m3u')
+    assert.match(excess?.mountedSource?.unsupportedReason || '', /at most 8 ADF/u)
+    const psx = rows.find(({ platform }) => platform === 'psx')
+    assert.match(psx?.mountedSource?.unsupportedReason || '', /only \.chd/u)
+    await expectStatus(f.request('/states', playlistSaveForm(single.id, 'manual', { core: 'puae' })), 409)
+    const launch = new FormData()
+    launch.set('core', 'puae')
+    launch.set('rom', single.id)
+    await expectStatus(f.request('/launch_records', { body: launch, method: 'POST' }), 422)
+    process.env.RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY = 'false'
+    const upload = new FormData()
+    upload.set('file', new File([disks.join('\n')], 'Upload.m3u'))
+    upload.set('platform', 'amiga')
+    const rejected = await expectStatus(f.request('/roms', { body: upload, method: 'POST' }), 400)
+    assert.deepEqual(await rejected.json(), { message: 'File extension .m3u is not supported for platform amiga' })
+    assert.deepEqual(await sourceSnapshot(f.roms), before)
+  })
+
+  await it('delivers ordered mounted ADFs and keeps PUAE playlist states private and revision-bound', async (t) => {
+    const descriptor = 'Parts/Two.AdF\nOne.adf\n'
+    const f = await fixture(t, {
+      'roms/amiga/One.adf': 'one',
+      'roms/amiga/Parts/Two.AdF': 'disk two',
+      'roms/amiga/Signal.m3u': descriptor,
+      'roms/amiga500/One.adf': 'different system folder',
+    })
+    const before = await sourceSnapshot(f.roms)
+    const { roms } = await f.list()
+    const game = roms.find(({ fileName }) => fileName === 'Signal.m3u')
+    const standalone = roms.find(({ mountedSource }) => mountedSource?.path === 'amiga/One.adf')
+    assert.ok(game?.mountedSource?.playlist && standalone?.mountedSource)
+    const { revision } = game.mountedSource.playlist
+    const { id } = game
+    const binding = { core: 'puae', disc: '2', revision }
+    function url(index: number) {
+      return `/roms/${id}/discs/${index}?revision=${revision}`
+    }
+    function save(type: 'manual' | 'auto') {
+      return f.request('/states', playlistSaveForm(id, type, binding))
+    }
+
+    await expectStatus(f.request(url(1), {}, ''), 400)
+    await expectStatus(f.request(url(3)), 404)
+    await expectStatus(f.request(`/roms/${standalone.id}/discs/1?revision=${revision}`), 404)
+    const first = await expectStatus(f.request(`${url(1)}&path=One.adf`), 200)
+    assert.equal(await first.text(), 'disk two')
+    const head = await expectStatus(f.request(url(2), { method: 'HEAD' }, 'bob'), 200)
+    assert.equal(head.headers.get('ETag'), `"${standalone.mountedSource.revision}"`)
+    assert.equal(head.headers.get('Content-Length'), '3')
+    assert.equal(head.headers.get('Cache-Control'), 'private, no-store')
+    assert.equal(await head.text(), '')
+    const second = await expectStatus(f.request(url(2), {}, 'bob'), 200)
+    assert.equal(await second.text(), 'one')
+    await expectStatus(f.request('/states', playlistSaveForm(id, 'manual', { ...binding, core: 'pcsx_rearmed' })), 409)
+    await expectStatus(f.request('/states', playlistSaveForm(id, 'manual', { core: 'puae' })), 409)
+    await expectStatus(f.request('/states', playlistSaveForm(standalone.id, 'manual', binding)), 409)
+    for (const type of ['auto', 'manual'] as const) {
+      const response = await expectStatus(save(type), 200)
+      const saved = z
+        .object({ fileId: z.string(), playlist: playlistBinding, thumbnailFileId: z.string() })
+        .parse(await response.json())
+      assert.deepEqual(saved.playlist, { disc: 2, revision })
+      for (const fileId of [saved.fileId, saved.thumbnailFileId]) {
+        await expectStatus(f.request(`/files/${encodeURIComponent(fileId)}`, {}, 'bob'), 404)
+      }
+    }
+    const [owner, other, individual] = await Promise.all([
+      f.playback(id),
+      f.playback(id, 'bob'),
+      f.playback(standalone.id),
+    ])
+    assert.deepEqual(owner.state?.playlist, { disc: 2, revision })
+    assert.equal(other.state, undefined)
+    assert.equal(individual.state, undefined)
+    for (const hiddenId of [id, standalone.id]) {
+      await seedLegacyHiddenRom(f.library, hiddenId)
+      await expectStatus(f.request(url(2), {}, 'bob'), 404)
+      await expectStatus(save('manual'), 404)
+      await expectStatus(f.request(`/mounted-library/hidden/${hiddenId}/restore`, { method: 'POST' }), 200)
+    }
+    assert.deepEqual(await sourceSnapshot(f.roms), before)
+    const filename = path.join(f.roms, standalone.mountedSource.path)
+    await writeFile(filename, 'replacement ADF')
+    await expectStatus(f.request(url(2)), 409)
+    await expectStatus(save('auto'), 409)
+    await f.mounted.scan()
+    await expectStatus(f.request(url(1)), 409)
+    await expectStatus(save('manual'), 409)
+    const stale = await f.playback(id)
+    assert.equal(stale.state, undefined)
+    assert.equal(f.library.select().from(stateTable).all().length, 2)
+    const afterScan = await f.list()
+    const updated = afterScan.roms.find((row) => row.id === id)?.mountedSource
+    assert.ok(updated?.playlist)
+    assert.notEqual(updated.playlist.revision, revision)
+    const refreshed = `/roms/${id}/discs/2?revision=${updated.playlist.revision}`
+    await rm(filename)
+    await expectStatus(f.request(refreshed), 503)
+    await f.mounted.scan()
+    await expectStatus(f.request(refreshed), 404)
+    const afterRemoval = await f.list()
+    const broken = afterRemoval.roms.find((row) => row.id === id)?.mountedSource
+    assert.deepEqual(broken?.playlistIssue, { code: 'Missing', line: 2 })
+    assert.equal(await readFile(path.join(f.roms, game.mountedSource.path), 'utf8'), descriptor)
+  })
+
   await it('indexes only bounded, case-exact local CHD playlists without absorbing standalone rows', async (t) => {
     const invalid = {
       absolute: ['/media/Disc.chd', /relative, unescaped/u],
@@ -2149,6 +2394,15 @@ await describe('mounted shared library', async () => {
     const standalone = roms.find(({ fileName }) => fileName === 'Second.chd')
     assert.ok(game?.mountedSource?.playlist && standalone)
     const { revision } = game.mountedSource.playlist
+    const legacyRevision = createHash('sha256')
+      .update(JSON.stringify(['mounted-psx-m3u-v1', game.mountedSource.revision, game.mountedSource.playlist.discs]))
+      .digest('hex')
+    const legacyDisc = await expectStatus(f.request(`/roms/${game.id}/discs/1?revision=${legacyRevision}`), 200)
+    assert.equal(await legacyDisc.text(), 'first')
+    await expectStatus(
+      f.request('/states', playlistSaveForm(game.id, 'manual', { core: 'puae', disc: '1', revision })),
+      409,
+    )
     await expectStatus(f.request('/states', playlistSaveForm(game.id, 'manual')), 409)
     await expectStatus(f.request('/states', playlistSaveForm(game.id, 'manual', { disc: '3', revision })), 409)
     await expectStatus(f.request('/states', playlistSaveForm(standalone.id, 'manual', { disc: '2', revision })), 409)

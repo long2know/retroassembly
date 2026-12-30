@@ -1,3 +1,4 @@
+import type { CoreName } from './core.ts'
 import { isPlatformName, platformMap, type PlatformName } from './platform.ts'
 
 export interface MountedLibrarySettings {
@@ -55,6 +56,17 @@ export interface MountedMediaFile {
 export interface MountedPlaylist {
   discs: MountedMediaFile[]
   revision: string
+}
+
+export interface MountedPlaylistFormat {
+  core: CoreName
+  extension: '.adf' | '.chd'
+  revisionTag: string
+}
+
+export const mountedPlaylistFormats: Partial<Record<PlatformName, MountedPlaylistFormat>> = {
+  amiga: { core: 'puae', extension: '.adf', revisionTag: 'mounted-amiga-m3u-v1' },
+  psx: { core: 'pcsx_rearmed', extension: '.chd', revisionTag: 'mounted-psx-m3u-v1' },
 }
 
 export interface MountedPlaylistState {
@@ -210,7 +222,7 @@ export function getMountedFormat(platform: PlatformName, extension: string) {
   const ext = extension.toLowerCase()
   if (
     platformMap[platform].fileExtensions.includes(ext) ||
-    (platform === 'psx' && ext === '.m3u') ||
+    (ext === '.m3u' && mountedPlaylistFormats[platform]) ||
     isMountedPsxPbp(platform, ext)
   ) {
     return { supported: true }
@@ -219,7 +231,9 @@ export function getMountedFormat(platform: PlatformName, extension: string) {
     return {
       supported: false,
       unsupportedReason:
-        'This mounted disc/playlist format is not supported. PlayStation mounts accept standalone CHD, compatible single-disc PBP, or M3U listing only CHDs. No source conversion is performed.',
+        platform === 'amiga'
+          ? 'This mounted disc/playlist format is not supported. Amiga M3U playlists must list only ADFs. No source conversion is performed.'
+          : 'This mounted disc/playlist format is not supported. PlayStation mounts accept standalone CHD, compatible single-disc PBP, or M3U listing only CHDs. No source conversion is performed.',
     }
   }
   if (knownRomExtensions.has(extension.toLowerCase())) {

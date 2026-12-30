@@ -3,7 +3,7 @@ import { and, desc, eq } from 'drizzle-orm'
 import { getContext } from 'hono/context-storage'
 import { HTTPException } from 'hono/http-exception'
 import { getRunTimeEnv } from '#@/constants/env.ts'
-import { isCompatiblePlaylistState } from '#@/constants/mounted-library.ts'
+import { isCompatiblePlaylistState, mountedPlaylistFormats } from '#@/constants/mounted-library.ts'
 import { stateTable } from '#@/databases/schema.ts'
 import { getMountedLibrary } from '#@/utils/server/mounted-library-runtime.ts'
 import { nanoid } from '#@/utils/server/nanoid.ts'
@@ -34,8 +34,8 @@ export async function createState({ core, disc, playlistRevision, rom, state, th
   }
   if (playlist && binding) {
     const library = getMountedLibrary()
-    if (core !== 'pcsx_rearmed' || !library) {
-      throw new HTTPException(409, { message: 'This save requires the mounted PlayStation playlist' })
+    if (core !== mountedPlaylistFormats[romResult.platform]?.core || !library) {
+      throw new HTTPException(409, { message: 'This save requires the correct emulator for the mounted playlist' })
     }
     await library.assertPlaylistDiscCurrent(romResult.id, binding.revision, binding.disc)
   } else if (disc !== undefined || playlistRevision !== undefined) {

@@ -180,6 +180,11 @@ function uniqueNames(...names: (string | null | undefined)[]) {
   return [...new Set(names.filter((name): name is string => Boolean(name?.trim())))]
 }
 
+function amigaCoverTitle(name: string) {
+  // The Amiga thumbnail set uses base titles for releases tagged e.g. "(Disk 1)[a]".
+  return name.replace(/(?:\s*(?:\([^()]*\)|\[[^\][]*\]))+$/u, '')
+}
+
 function providerCoverNames(metadata: ProviderMetadata, title: string | null) {
   return uniqueNames(metadata.libretro?.name, metadata.launchbox?.name, title)
 }
@@ -245,7 +250,9 @@ async function resolveArtwork(rom: MountedRom, names: string[], options: Artwork
     gameBoxartFileIds: changed ? null : rom.gameBoxartFileIds,
   }
   try {
-    for (const name of names) {
+    const candidates =
+      rom.platform === 'amiga' ? uniqueNames(...names, ...names.map((name) => amigaCoverTitle(name))) : names
+    for (const name of candidates) {
       const id = await cacheMountedCover(rom, name)
       if (id) {
         return { ...attempt, artwork: 'ready' as const, gameBoxartFileIds: id }

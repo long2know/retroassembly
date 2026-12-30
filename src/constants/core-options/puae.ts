@@ -5,7 +5,7 @@ export const puaeOptions: CoreOption[] = [
   { name: 'puae_model', options: ['A1200', 'auto', 'A500', 'A500PLUS', 'A600', 'A4030'], title: 'Amiga' },
   {
     name: 'puae_kickstart',
-    options: ['auto', 'aros', ...(platformMap.amiga.bioses || []).map(({ name }) => name)],
+    options: ['auto', 'aros', ...(platformMap.amiga.bioses || []).filter(({ md5 }) => md5).map(({ name }) => name)],
     title: 'Kickstart ROM',
   },
   { name: 'puae_joyport', options: ['mouse', 'joystick'], title: 'RetroPad' },

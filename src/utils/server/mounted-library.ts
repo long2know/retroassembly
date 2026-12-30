@@ -7,10 +7,12 @@ import {
   getMountedFormat,
   hasMountedCatalogScope,
   isMountedPsxPbp,
+  mountedPlaylistFormats,
   resolveMountedPlatform,
   type MountedLibrarySettings,
   type MountedMediaFile,
   type MountedMetadataProgress,
+  type MountedPlaylistFormat,
   type MountedSource,
 } from '#@/constants/mounted-library.ts'
 import { platformMap, type PlatformName } from '#@/constants/platform.ts'
@@ -53,6 +55,17 @@ interface MetadataJobOptions {
   retryArtwork?: boolean
   retryErrors?: boolean
 }
+
+// https://docs.libretro.com/library/puae/#bios
+const amigaForeverNames = new Map([
+  ['kick33180.A500', 'amiga-os-120.rom'],
+  ['kick34005.A500', 'amiga-os-130.rom'],
+  ['kick37175.A500', 'amiga-os-204.rom'],
+  ['kick40063.A600', 'amiga-os-310-a600.rom'],
+  ['kick39106.A1200', 'amiga-os-300-a1200.rom'],
+  ['kick40068.A1200', 'amiga-os-310-a1200.rom'],
+  ['kick40068.A4000', 'amiga-os-310-a4000.rom'],
+])
 
 function visibleMountedCondition(platform?: PlatformName) {
   return and(
@@ -117,20 +130,25 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     if (!configuration.bios) {
       return { files, mapped }
     }
-    const requirements: { md5?: string; name: string; platform: PlatformName }[] = []
+    const requirements = new Map<string, { md5?: string; name: string; platform: PlatformName }[]>()
     for (const platform of Object.values(platformMap)) {
       const canonical = resolveMountedPlatform(platform.name)
       const names = canonical && canonical !== platform.name ? [platform.name, canonical] : [platform.name]
       for (const bios of platform.bioses || []) {
-        for (const name of names) {
-          requirements.push({ md5: bios.md5, name: bios.name, platform: name })
+        const alias = platform.name === 'amiga' && bios.md5 ? amigaForeverNames.get(bios.name) : undefined
+        for (const filename of alias ? [bios.name, alias] : [bios.name]) {
+          const basename = filename.toLowerCase()
+          const matches = requirements.get(basename) ?? []
+          for (const name of names) {
+            matches.push({ md5: bios.md5, name: bios.name, platform: name })
+          }
+          requirements.set(basename, matches)
         }
       }
     }
-    const names = new Set(requirements.map((bios) => bios.name.toLowerCase()))
     for await (const relative of walkMountedFiles(configuration.bios)) {
-      const basename = path.posix.basename(relative).toLowerCase()
-      if (!names.has(basename)) {
+      const matches = requirements.get(path.posix.basename(relative).toLowerCase())
+      if (!matches) {
         continue
       }
       const { handle, revision, size } = await openMountedFile(configuration.bios, relative)
@@ -147,7 +165,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
         await handle.close()
       }
       const fileId = getMountedFileId('bios', relative)
-      for (const requirement of requirements.filter((bios) => bios.name.toLowerCase() === basename)) {
+      for (const requirement of matches) {
         if (requirement.md5 && requirement.md5 !== md5) {
           warnings.push(`BIOS ${relative}: checksum does not match ${requirement.name}; not selected`)
           continue
@@ -169,7 +187,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       const warnings: string[] = []
       const discovered = new Map<string, { fileName: string; platform: PlatformName; source: MountedSource }>()
       const discs = new Map<string, MountedMediaFile>()
-      const playlists: MountedSource[] = []
+      const playlists: { format: MountedPlaylistFormat; source: MountedSource }[] = []
       for await (const relative of walkMountedFiles(configuration.roms, '', true)) {
         const [system, ...segments] = relative.split('/')
         const platform = resolveMountedPlatform(system)
@@ -199,19 +217,17 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           unsupportedReason,
         }
         discovered.set(fileId, { fileName: segments.join('/'), platform, source })
-        if (platform === 'psx') {
-          if (extension.toLowerCase() === '.chd') {
+        const playlistFormat = mountedPlaylistFormats[platform]
+        if (playlistFormat) {
+          if (extension.toLowerCase() === playlistFormat.extension) {
             discs.set(relative, { path: relative, revision })
           } else if (isMountedPlaylistPath(relative)) {
-            playlists.push(source)
+            playlists.push({ format: playlistFormat, source })
           }
         }
       }
-      for (const source of playlists) {
-        Object.assign(
-          source,
-          await inspectMountedPlaylist(configuration.roms, source, (relative) => discs.get(relative)),
-        )
+      for (const playlist of playlists) {
+        Object.assign(playlist.source, await inspectMountedPlaylist(configuration.roms, playlist, discs))
       }
       const discoveredBios = await discoverBios(warnings)
       await assertMountedRootAvailable(configuration.roms)
@@ -257,6 +273,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
             const staleIdentification =
               previous.unsupportedReason &&
               !item.source.unsupportedReason &&
+              !item.source.playlist &&
               previous.identification?.mode === 'name-only' &&
               !isMountedPsxPbp(item.platform, path.posix.extname(item.source.path))
             const mountedSource =
@@ -482,16 +499,19 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     }
   }
 
-  function getIndexedPlaylist(id: string, revision: string) {
+  function getIndexedPlaylistDisc(id: string, revision: string, index: number) {
     const rom = library
-      .select({ fileId: romTable.fileId, source: romTable.mountedSource })
+      .select({ fileId: romTable.fileId, platform: romTable.platform, source: romTable.mountedSource })
       .from(romTable)
-      .where(and(eq(romTable.id, id), visibleMountedCondition('psx')))
+      .where(and(eq(romTable.id, id), visibleMountedCondition()))
       .get()
+    const format = rom && mountedPlaylistFormats[rom.platform]
     if (
       stopped ||
+      !format ||
       !rom?.source?.playlist ||
       rom.source.unsupportedReason ||
+      !isMountedPlaylistPath(rom.source.path) ||
       rom.fileId !== getMountedFileId('roms', rom.source.path)
     ) {
       throw new HTTPException(404, { message: 'Mounted playlist not found' })
@@ -499,20 +519,31 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     if (rom.source.playlist.revision !== revision) {
       throw new HTTPException(409, { message: 'Mounted playlist changed; reload the game before loading a disc' })
     }
-    return { playlist: rom.source.playlist, source: rom.source }
+    const disc = rom.source.playlist.discs[index - 1]
+    if (!disc || path.posix.extname(disc.path).toLowerCase() !== format.extension) {
+      throw new HTTPException(404, { message: 'Mounted playlist disc not found' })
+    }
+    const member = library
+      .select({ source: romTable.mountedSource })
+      .from(romTable)
+      .where(and(eq(romTable.fileId, getMountedFileId('roms', disc.path)), visibleMountedCondition(rom.platform)))
+      .get()
+    if (!member?.source || member.source.unsupportedReason || member.source.path !== disc.path) {
+      throw new HTTPException(404, { message: 'Mounted playlist disc not found' })
+    }
+    if (member.source.revision !== disc.revision) {
+      throw new HTTPException(409, { message: 'Mounted playlist disc changed; rescan the mounted library' })
+    }
+    return { disc, source: rom.source }
   }
 
   async function openPlaylistDisc(id: string, revision: string, index: number) {
-    const { playlist, source } = getIndexedPlaylist(id, revision)
-    const disc = playlist.discs[index - 1]
-    if (!disc) {
-      throw new HTTPException(404, { message: 'Mounted playlist disc not found' })
-    }
+    const { disc, source } = getIndexedPlaylistDisc(id, revision, index)
     const descriptor = await openIndexedMountedMedia(configuration.roms, source)
     await descriptor.handle.close()
     const file = await openIndexedMountedMedia(configuration.roms, disc)
     try {
-      getIndexedPlaylist(id, revision)
+      getIndexedPlaylistDisc(id, revision, index)
       return file
     } catch (error) {
       await file.handle.close()

@@ -33,6 +33,7 @@ const basePlatformMap = {
       { md5: 'b7cc148386aa631136f510cd29e42fc3', name: 'kick39106.A1200' },
       { md5: '646773759326fbac3b2311fd8c8793ee', name: 'kick40068.A1200' },
       { md5: '9bdedde6a4f33555b4a270c8ca53297d', name: 'kick40068.A4000' },
+      { name: 'WHDLoad' },
     ],
     cores: ['puae'],
     displayNameI18nKey: 'platform.amiga',

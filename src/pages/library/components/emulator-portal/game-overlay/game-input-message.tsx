@@ -17,7 +17,16 @@ export function GameInputMessage() {
   const { preference } = usePreference()
   const { activeEmulator } = useEmulatorSession()
   const rom = useRom()
+  const puae = activeEmulator?.core === 'puae'
+  if (puae && (connected || activeEmulator.options.retroarchCoreConfig?.puae_joyport !== 'joystick')) {
+    return (
+      <GameInputMessageItem keyNames={connected ? gamepadMapping.$pause.split(/\s+\+\s/u) : [keyboardMapping.$pause]}>
+        {t('emulator.pause')}
+      </GameInputMessageItem>
+    )
+  }
   const rewindEnabled =
+    !puae &&
     !activeEmulator?.playlistPlayback &&
     !activeEmulator?.inGameSave &&
     (rom ? preference.emulator.platform[rom.platform].rewindEnabled : true)
@@ -64,7 +73,9 @@ export function GameInputMessage() {
         ...(rewindEnabled
           ? [{ keyNames: compact([keyboardMapping.input_rewind]), message: t('emulator.rewind') }]
           : []),
-        { keyNames: compact([keyboardMapping.input_hold_fast_forward]), message: t('emulator.fastForward') },
+        ...(puae
+          ? []
+          : [{ keyNames: compact([keyboardMapping.input_hold_fast_forward]), message: t('emulator.fastForward') }]),
       ]
 
   return messages

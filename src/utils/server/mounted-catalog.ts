@@ -9,7 +9,6 @@ import { getMountedLibrary, MountedRepairError } from './mounted-library-runtime
 import { assertMountedMetadataNetworkAllowed, readMountedProviderBytes } from './mounted-provider.ts'
 
 const revision = '90601bff67dba7057381292f17e08ed2cecbd6dc'
-const maxCatalogSize = 10 * 1024 * 1024
 const maxCachedCatalogs = 3
 const maxCatalogLoads = 2
 const maxResults = 12
@@ -104,6 +103,8 @@ async function loadCatalog(platform: PlatformName) {
     await response.body?.cancel()
     throw new Error(`Unexpected catalog response (HTTP ${response.status})`)
   }
+  // Commodore - Amiga.rdb at the pinned revision is 11,023,578 bytes.
+  const maxCatalogSize = (platform === 'amiga' ? 11 : 10) * 1024 * 1024
   const bytes = await readMountedProviderBytes(response, maxCatalogSize, 'Libretro catalog')
 
   const { dataDirectory } = getDirectories()

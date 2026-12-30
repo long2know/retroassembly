@@ -17,7 +17,7 @@ export function BIOSOptions({ platform }: { readonly platform: PlatformName }) {
   const { isLoading, preference, setPreference } = usePreference()
   const { bioses } = preference.emulator.platform[platform]
 
-  const expectedBioses = platformMap[platform].bioses
+  const expectedBioses = platformMap[platform].bioses?.filter(({ name }) => platform !== 'amiga' || name !== 'WHDLoad')
 
   const { isMutating: isDeleting, trigger: handleClickDelete } = useSWRMutation(
     { endpoint: 'preference/bioses', method: 'delete' },
