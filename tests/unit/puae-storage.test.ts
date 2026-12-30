@@ -70,6 +70,49 @@ function prepareDisk(bytes: Uint8Array<ArrayBuffer>, extension: '.hdf' | '.hdz' 
   return preparePuaeStorage({ core: 'puae' }, { bytes, extension, firmware })
 }
 
+await it('uses complete OFS, FFS and RDB sectors despite partial tails but never pads missing sectors', async () => {
+  const flat = syntheticAmigaHardfile('abc')
+  const odd = syntheticAmigaHardfile('abc', true).subarray(0, -512)
+  // The shorter volume has the same root, but no longer advertises block 2047 as free.
+  const bitmap = odd.subarray(1025 * 512)
+  bitmap.writeUInt32BE(0x1f_ff_ff_ff, 256)
+  bitmap.writeUInt32BE((bitmap.readUInt32BE(0) + 0x20_00_00_00) % 2 ** 32, 0)
+  const rdb = syntheticAmigaRdb()
+  for (const [image, tail] of [
+    [flat, 1],
+    [odd, 13],
+    [rdb, 511],
+  ] as const) {
+    const bytes = Buffer.concat([image, Buffer.alloc(tail, 0x6a)])
+    const copy = Buffer.from(bytes)
+    for (const disk of [await prepareDisk(bytes), await prepareDisk(gzipSync(bytes), '.hdz')]) {
+      const files = new Map<string, Uint8Array>()
+      assert.ok(disk.mount)
+      disk.mount({
+        mkdirTree: (path) => assert.ok(path.startsWith('/Hardfile')),
+        writeFile: (path, data) => files.set(path, data),
+      })
+      assert.equal(new TextDecoder().decode(files.get('/Hardfile/S/Startup-Sequence')), 'SYS:Beacon\n')
+    }
+    assert.deepEqual(bytes, copy)
+  }
+  // Move Startup-Sequence to the last block so a missing byte there is lost
+  // file data, not an indistinguishable tail in unreferenced space.
+  const last = flat.length / 512 - 1
+  flat.copyWithin(last * 512, 1028 * 512, 1029 * 512)
+  editBlock(flat, 1027, (file) => {
+    file.writeUInt32BE(last, 16)
+    file.writeUInt32BE(last, 308)
+  })
+  const complete = await prepareDisk(flat)
+  assert.ok(complete.mount)
+  for (const image of [flat, rdb]) {
+    const truncated = image.subarray(0, -1)
+    await assert.rejects(prepareDisk(truncated), hardfileError)
+    await assert.rejects(prepareDisk(gzipSync(truncated), '.hdz'), hardfileError)
+  }
+})
+
 // Keep the checksum valid so mutations exercise traversal, not just the checksum guard.
 function editBlock(disk: Buffer<ArrayBuffer>, id: number, edit: (block: Buffer) => void) {
   const block = disk.subarray(id * 512, (id + 1) * 512)
@@ -90,7 +133,7 @@ await it('rejects broken geometry, bad checksums, loops, unsafe names, links and
   corrupt[1028 * 512 + 24] = 0
   for (const bytes of [
     Buffer.alloc(raw.length),
-    raw.subarray(0, -1),
+    raw.subarray(0, -1024),
     corrupt,
     editBlock(syntheticAmigaRdb(), 1, (part) => part.writeUInt32BE(66, 168)),
     editBlock(syntheticAmigaRdb(), 1, (part) => part.writeUInt32BE(0, 20)),
@@ -180,9 +223,17 @@ await it('prepares a standalone ISO or CHD only after both CD32 firmware records
   }
   const iso = syntheticAmigaMedia.cd32.create()
   const chd = createSyntheticPsxChd(1)
+  // CHD metadata is byte-addressed, not padded to the logical CD sector size.
+  const metadata = chd.readBigUInt64BE(48)
+  const oddChd = Buffer.concat([chd, Buffer.alloc(21)])
+  oddChd.writeBigUInt64BE(BigInt(chd.length), Number(metadata) + 8)
+  oddChd.write('TEST', chd.length)
+  oddChd.writeUInt32BE(5, chd.length + 4)
+  oddChd.write('note', chd.length + 16)
   for (const [extension, bytes] of [
     ['.iso', iso],
     ['.chd', chd],
+    ['.chd', oddChd],
   ] as const) {
     const source = { bytes, extension, firmware: pair, mountedPath }
     const { options: ready, mount } = await preparePuaeStorage(options, source)
@@ -206,12 +257,12 @@ await it('prepares a standalone ISO or CHD only after both CD32 firmware records
   const unknown = Buffer.from(chd)
   unknown.write('cdzs', 16)
   const loop = Buffer.from(chd)
-  const metadata = loop.readBigUInt64BE(48)
   loop.writeBigUInt64BE(metadata, Number(metadata) + 8)
   for (const [extension, bytes] of [
     ['.iso', Buffer.from('FILE "external.bin" BINARY')],
     ['.iso', iso.subarray(0, -2048)],
     ['.chd', chd.subarray(0, -1)],
+    ['.chd', oddChd.subarray(0, -1)],
     ['.chd', child],
     ['.chd', loop],
     ['.chd', unknown],

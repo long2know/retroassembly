@@ -80,8 +80,16 @@ the additional standalone extensions and playlists below are for Node mounts.
 
 The browser unpacks unencrypted ZIP/LHA archives in memory (128 MiB each for
 the archive and total expanded contents, up to 4,096 entries). A ZIP without
-a `.slave` must contain exactly one supported image; the browser won't guess
-between images or open nested archives. The server sends the ZIP unchanged.
+a `.slave` must contain exactly one supported image. For ADZ or HDZ, prefer
+gzipping the actual ADF or HDF image. A standalone `.adz` or `.hdz` can also
+be a gzipped ZIP containing one matching `.adf` or `.hdf`, respectively.
+The browser does not unpack archives recursively.
+
+**No padding needed:** Compressed ADZ/HDZ and CHD file lengths never require
+alignment. Raw ADFs allow up to 511 trailing bytes after a complete image.
+Extended ADFs use their track table. The HDF reader ignores a partial final
+sector. The server leaves the original files untouched and sends their bytes
+unchanged.
 
 **If converting:** Update each affected M3U line to the exact `.adz` path and
 case. Keep ZIP backups outside scanned roots. For CD32, use `chdman createcd`

@@ -22,6 +22,14 @@ async function register(request: APIRequestContext) {
   expect(response.ok(), await response.text()).toBe(true)
 }
 
+async function selectA1200(page: Page) {
+  // Repeated AROS resets are faster on the A1200. Standalone disks retain auto A500/A600 coverage.
+  const response = await page.request.post(`${base}/api/v1/preference`, {
+    data: { emulator: { core: { puae: { puae_model: 'A1200' } } } },
+  })
+  expect(response.ok(), await response.text()).toBe(true)
+}
+
 async function search(page: Page, query: string) {
   const result = await page.request.get(`${base}/api/v1/roms/search`, { params: { query } })
   expect(result.ok(), await result.text()).toBe(true)
@@ -125,6 +133,7 @@ test('Amiga mouse and keyboard reach the guest and Continue restores the ownerâ€
   request,
 }) => {
   await register(page.request)
+  await selectA1200(page)
   const game = await open(page, syntheticAmigaControlsDisk)
   const canvas = page.locator('#canvas')
   await canvas.hover({ position: { x: 380, y: 350 } })
@@ -171,7 +180,7 @@ test('Amiga joystick fire, DF0 changes, and playlist saves use the selected ADF 
   const { input }: { input: { keyboardMapping: Record<string, string> } } = await initial.json()
   const prefs = await page.request.post(`${base}/api/v1/preference`, {
     data: {
-      emulator: { core: { puae: { puae_joyport: 'joystick' } } },
+      emulator: { core: { puae: { puae_joyport: 'joystick', puae_model: 'A1200' } } },
       input: { keyboardMapping: { ...input.keyboardMapping, input_player1_b: 'j' } },
     },
   })
@@ -307,6 +316,7 @@ test('one ES-DE Amiga card boots ZIPs in M3U order, signals DF0 live and restore
 
 test('a numbered ES-DE Amiga folder without a descriptor boots and resumes disk 20', async ({ page }, testInfo) => {
   await register(page.request)
+  await selectA1200(page)
   const results = await search(page, 'Nebula')
   const games = results.filter(({ fileName }) => fileName.startsWith('Nebula'))
   expect(games.map(({ fileName }) => fileName)).toEqual(['Nebula.m3u/Nebula.m3u'])

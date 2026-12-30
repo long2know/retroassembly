@@ -1,12 +1,13 @@
 import { hash } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { expectAmigaColor, openMountedAmiga } from './fixtures/synthetic-amiga-browser.ts'
+import { expectAmigaColor, expectAmigaRestart, openMountedAmiga } from './fixtures/synthetic-amiga-browser.ts'
 import { syntheticAmigaMedia } from './fixtures/synthetic-amiga.ts'
 
 for (const { color, media } of [
   { color: '2bd', media: syntheticAmigaMedia.adf },
   { color: '2ca', media: syntheticAmigaMedia.floppyZip },
   { color: '69f', media: syntheticAmigaMedia.adz },
+  { color: '73b', media: syntheticAmigaMedia.paddedAdz },
   { color: '82e', media: syntheticAmigaMedia.dms },
   { color: 'ec3', media: syntheticAmigaMedia.zip },
   { color: 'b0b', media: syntheticAmigaMedia.lha },
@@ -19,6 +20,9 @@ for (const { color, media } of [
     }
     await page.getByRole('button', { exact: true, name: 'Start' }).click({ timeout: 60_000 })
     await expectAmigaColor(page, color)
+    if (media === syntheticAmigaMedia.paddedAdz) {
+      await expectAmigaRestart(page, color)
+    }
 
     const content = await page.request.get(contentUrl)
     expect(content.status()).toBe(200)

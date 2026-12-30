@@ -96,3 +96,15 @@ export async function expectAmigaColor(page: Page, color: string) {
   await expect(page.locator('#canvas')).toHaveCSS('opacity', '1', { timeout: 90_000 })
   await expect.poll(() => displayColors(page), { timeout: 60_000 }).toEqual([color, color, color])
 }
+
+export async function expectAmigaRestart(page: Page, bootColor: string) {
+  await page.locator('#canvas').hover()
+  await page.mouse.down()
+  await expectAmigaColor(page, 'd2d')
+  await page.mouse.up()
+  await page.keyboard.press('Escape')
+  const overlay = page.locator('.game-overlay')
+  await expect(overlay.getByRole('button', { exact: true, name: 'Resume' })).toBeFocused()
+  await overlay.getByRole('button', { exact: true, name: 'Restart' }).click()
+  await expectAmigaColor(page, bootColor)
+}

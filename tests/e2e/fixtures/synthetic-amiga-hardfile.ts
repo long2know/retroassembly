@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
+import { controlProgram } from './synthetic-amiga-controls.ts'
 
 const blockSize = 512
 const blocks = 2048
@@ -23,11 +24,11 @@ function directoryHash(name: string) {
 }
 
 function executable(color: string) {
-  // Original AmigaDOS HUNK_CODE: disable interrupts and display DMA, clear
-  // bitplanes and continuously write the volume's chosen RGB to COLOR00.
+  // Disable interrupts before running the same color latch as the floppy.
   // Pad the hunk past 72 blocks to exercise extension lists on OFS and FFS.
   const program = Buffer.alloc(37 * 1024)
-  program.write(`33fc7fff00dff09a33fc03ff00dff09633fc000000dff10033fc0${color}00dff18060f64e71`, 'hex')
+  program.write('33fc7fff00dff09a', 'hex')
+  controlProgram(color).copy(program, 8)
   const header = Buffer.alloc(32)
   const words = program.length / 4
   for (const [index, value] of [1011, 0, 1, 0, 0, words, 1001, words].entries()) {
@@ -164,9 +165,9 @@ export function syntheticAmigaRdb() {
   return Buffer.concat([table, syntheticAmigaHardfile('3d7')])
 }
 
-async function zippedHardfile() {
+async function zippedHardfile(disk = syntheticAmigaHardfile('e75')) {
   const writer = new ZipWriter(new Uint8ArrayWriter(), { extendedTimestamp: false, rawLastModDate: 0x50_21_00_00 })
-  await writer.add('Inner Folder/Copper (AGA).HDF', new Uint8ArrayReader(syntheticAmigaHardfile('e75')))
+  await writer.add('Inner Folder/Copper (AGA).HDF', new Uint8ArrayReader(disk))
   return await writer.close()
 }
 
@@ -180,6 +181,18 @@ export const syntheticAmigaHardfileMedia = [
   { color: '3d7', create: syntheticAmigaRdb, fileName: 'Homebrew/Emerald Signal.hdf' },
   { color: '6ae', create: () => gzipSync(syntheticAmigaHardfile('6ae', true)), fileName: 'Homebrew/Sky Signal.hdz' },
   { color: '9d2', create: installedHardfile, fileName: 'Installed/Lime Signal.hdf' },
+  {
+    color: 'eb5',
+    create: () => gzipSync(Buffer.concat([syntheticAmigaHardfile('eb5', true), Buffer.alloc(1)])),
+    fileName: 'Homebrew/Padded Drive Signal.hdz',
+    restart: true,
+  },
+  {
+    color: 'b6e',
+    create: async () => gzipSync(await zippedHardfile(syntheticAmigaHardfile('b6e', true))),
+    fileName: 'Homebrew/Gzipped ZIP Signal.hdz',
+    restart: true,
+  },
 ]
 export const syntheticAmigaHardfileRomCount = syntheticAmigaHardfileMedia.length
 

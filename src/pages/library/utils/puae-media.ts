@@ -122,12 +122,14 @@ export function validatePuaeDisk(bytes: Uint8Array) {
     ) {
       throw invalid
     }
-    // Custom boot blocks need not start with DOS. Allow DD, HD, DiskSpare and sector headers.
-    const sizes = new Set([11 * 512, 22 * 512, 12 * 512, 24 * 512, 11 * 528, 22 * 528])
-    if (![160, 162, 164, 166].some((tracks) => sizes.has(bytes.length / tracks))) {
-      throw invalid
+    // PUAE uses exact lengths to distinguish DD, HD, DiskSpare and sector headers.
+    for (const size of [11 * 512, 22 * 512, 12 * 512, 24 * 512, 11 * 528, 22 * 528]) {
+      const tracks = Math.floor(bytes.length / size)
+      if (bytes.length % size < 512 && [160, 162, 164, 166].includes(tracks)) {
+        return tracks * size
+      }
     }
-    return
+    throw invalid
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (bytes.length < 12) {
@@ -148,9 +150,10 @@ export function validatePuaeDisk(bytes: Uint8Array) {
     }
     length += size
   }
-  if (!length || end + length !== bytes.length) {
+  if (!length || end + length > bytes.length) {
     throw invalid
   }
+  return end + length
 }
 
 function executableCode(bytes: Uint8Array, singleHunk: boolean) {

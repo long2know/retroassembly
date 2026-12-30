@@ -50,7 +50,8 @@ function check(valid: boolean) {
   }
 }
 
-async function readZip(archive: Uint8Array) {
+export async function readPuaeZip(archive: Uint8Array, limit = maxWHDArchiveSize) {
+  check(archive.length > 0 && archive.length <= limit && limit <= maxWHDArchiveSize)
   const reader = new ZipReader(new Uint8ArrayReader(archive), {
     checkCrc32: true,
     checkOverlappingEntry: true,
@@ -63,6 +64,7 @@ async function readZip(archive: Uint8Array) {
     for await (const entry of reader.getEntriesGenerator()) {
       check(!entry.encrypted && !entry.symlink && [0, 8].includes(entry.compressionMethod))
       const name = index.add(entry)
+      check(index.size <= limit)
       if (!entry.directory) {
         entries.push({ entry, name })
       }
@@ -149,5 +151,5 @@ async function readLha(archive: Uint8Array, decode: DecodeLha) {
 
 export async function readWHDArchive(archive: Uint8Array, decodeLha?: DecodeLha) {
   check(archive.length > 0 && archive.length <= maxWHDArchiveSize)
-  return decodeLha ? await readLha(archive, decodeLha) : await readZip(archive)
+  return decodeLha ? await readLha(archive, decodeLha) : await readPuaeZip(archive)
 }

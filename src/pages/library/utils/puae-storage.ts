@@ -1,7 +1,8 @@
 import { attemptAsync } from 'es-toolkit'
 import type { Nostalgist } from 'nostalgist'
 import { amigaCD32Bioses } from '#@/constants/platform.ts'
-import { ArchiveIndex, inflatePuaeGzip, maxWHDArchiveSize } from './puae-archive.ts'
+import { ArchiveIndex, maxWHDArchiveSize } from './puae-archive.ts'
+import { unpackPuaeImage } from './puae-image.ts'
 import { getWHDInstall, PuaeBootError } from './puae-media.ts'
 
 export const maxPuaeHardfileSize = maxWHDArchiveSize
@@ -56,8 +57,8 @@ function isAmigaDos(type: number) {
 }
 
 function hardfileVolume(bytes: Uint8Array) {
-  check(bytes.length <= maxPuaeHardfileSize && bytes.length % blockSize === 0)
-  const disk = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  check(bytes.length <= maxPuaeHardfileSize)
+  const disk = new DataView(bytes.buffer, bytes.byteOffset, bytes.length - (bytes.length % blockSize))
   if (isAmigaDos(disk.getUint32(0))) {
     return { bootable: true, reserved: 2, volume: disk }
   }
@@ -257,7 +258,7 @@ export async function preparePuaeStorage<T extends Parameters<typeof Nostalgist.
 
   const [, disk] = await attemptAsync(async () => {
     check(extension === '.hdf' || extension === '.hdz')
-    return readHardfile(extension === '.hdz' ? await inflatePuaeGzip(bytes, maxPuaeHardfileSize) : bytes)
+    return readHardfile(extension === '.hdz' ? await unpackPuaeImage(bytes, '.hdf') : bytes)
   })
   if (!disk) {
     throw new PuaeBootError('error.amigaHardfile')
