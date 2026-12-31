@@ -5,10 +5,12 @@ import { z } from 'zod'
 import { createSession } from '#@/controllers/sessions/create-session.ts'
 import { createUser } from '#@/controllers/users/create-user.ts'
 import { updatePassword } from '#@/controllers/users/update-password.ts'
+import { managedAuthOnly } from '#@/middlewares/auth.ts'
 import { getAuthMode } from '#@/utils/server/auth.ts'
 import { setSessionCookie } from '#@/utils/server/session.ts'
 
 export const app = new Hono()
+  .use(managedAuthOnly())
 
   .post(
     'login',

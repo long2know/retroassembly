@@ -1,5 +1,6 @@
 {
   "auth.accessApplication": "Auf die Anwendung zugreifen",
+  "auth.accountsManagedByAuthentik": "Konten werden von Authentik verwaltet.",
   "auth.addUser": "Benutzer hinzufügen",
   "auth.agreeToTermsPrefix": "Durch Klicken auf die Schaltfläche stimmen Sie unserer",
   "auth.canAlwaysLogBackIn": "Sie können sich jederzeit wieder anmelden.",
@@ -34,6 +35,7 @@
   "auth.repeatPassword": "Passwort wiederholen",
   "auth.samePasswordError": "Das neue Passwort ist dasselbe wie das aktuelle Passwort",
   "auth.showPassword": "Passwort anzeigen",
+  "auth.signedInAs": "Angemeldet als {{username}}",
   "auth.superUser": "Super-Benutzer",
   "auth.updatePassword": "Passwort aktualisieren",
   "auth.username": "Benutzername",

@@ -1,14 +1,33 @@
 import assert from 'node:assert'
-import { getRuntimeKey } from 'hono/adapter'
+import { env, getRuntimeKey } from 'hono/adapter'
+import { tryGetContext } from 'hono/context-storage'
 import { defaultRedirectTo, type AuthMode } from '#@/constants/auth.ts'
-import { getRunTimeEnv } from '#@/constants/env.ts'
 import { getBasePath, stripBasePath, withBasePath } from '#@/utils/isomorphic/base-url.ts'
+import { authentikIssuer, isTrustedLocalRequest, resolveProxyAuthMode } from './authentik.ts'
 
 export function getAuthMode(): AuthMode {
-  return resolveAuthMode(getRunTimeEnv(), getRuntimeKey())
+  const c = tryGetContext()
+  const effectiveMode = c?.get('authMode')
+  if (effectiveMode) {
+    return effectiveMode
+  }
+  // Check explicitly supplied settings before OIDC scope and session defaults are applied.
+  const mode = resolveAuthMode(c ? env<Env>(c) : process.env, getRuntimeKey())
+  if (mode === 'split') {
+    return c && isTrustedLocalRequest(c) ? 'local' : 'authentik'
+  }
+  return mode
 }
 
-export function resolveAuthMode(env: Record<string, unknown>, runtimeKey: string): AuthMode {
+export function resolveAuthMode(env: Record<string, unknown>, runtimeKey: string): AuthMode | 'split' {
+  const proxyMode = resolveProxyAuthMode(env, runtimeKey)
+  if (proxyMode) {
+    const mixed = Object.entries(env).some(
+      ([key, value]) => /^RETROASSEMBLY_RUN_TIME_(?:OIDC|SUPABASE)_/u.test(key) && Boolean(value),
+    )
+    assert.ok(!mixed, 'Authentik cannot be enabled together with OIDC or Supabase')
+    return proxyMode
+  }
   const oidcValues = [
     env.RETROASSEMBLY_RUN_TIME_OIDC_ISSUER,
     env.RETROASSEMBLY_RUN_TIME_OIDC_CLIENT_ID,
@@ -19,6 +38,7 @@ export function resolveAuthMode(env: Record<string, unknown>, runtimeKey: string
   if (hasOidcConfiguration) {
     assert.ok(runtimeKey === 'node', 'OIDC authentication is only supported by the Node.js runtime')
     assert.ok(oidcValues.every(Boolean), 'OIDC issuer, client ID, and client secret must all be set')
+    assert.ok(env.RETROASSEMBLY_RUN_TIME_OIDC_ISSUER !== authentikIssuer, 'Reserved identity issuer')
     assert.ok(
       !env.RETROASSEMBLY_RUN_TIME_SUPABASE_ANON_KEY && !env.RETROASSEMBLY_RUN_TIME_SUPABASE_URL,
       'OIDC and Supabase authentication cannot be enabled together',

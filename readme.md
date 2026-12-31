@@ -41,6 +41,7 @@ The published target is **linux/amd64**, not a universal platform/core compatibi
   host `8910` → container `8000`, writable `${DOCKER_DATA}/retroassembly/data`, and read-only
   `/mnt/emu/Emulation/roms` and `/mnt/emu/Emulation/bios`. Native saves/storage are not mounted.
 - [Deployment, all Compose environment options, updates and digest rollback](deploy/README.md).
+- [Optional Authentik forward auth](deploy/README.md#authentik-forward-auth): proxy-only or split with private local login.
 - [GitHub-hosted source builds, test/publish workflow, manual triggers and safe upstream merges](deploy/README.md#github-hosted-builds-and-publication).
 - [Mounted-library behavior and compatibility limits](docs/mounted-library.md).
 - [Experimental Amiga setup](docs/mounted-library.md#commodore-amiga-experimental): scan existing

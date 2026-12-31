@@ -1,15 +1,16 @@
-import { and, asc, eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { getContext } from 'hono/context-storage'
 import { HTTPException } from 'hono/http-exception'
 import { statusEnum, userTable } from '#@/databases/schema.ts'
 import { hash } from '#@/utils/server/argon2.ts'
 import { getAuthMode } from '#@/utils/server/auth.ts'
 import { getConnInfo } from '#@/utils/server/misc.ts'
+import { requireSuperUser } from './get-super-user.ts'
 
 export async function createUser({
   libraryMode = 0,
   password,
-  requireSuperUser = false,
+  requireSuperUser: mustBeSuperUser = false,
   username,
 }: {
   libraryMode?: number
@@ -19,17 +20,13 @@ export async function createUser({
 }) {
   const c = getContext()
   const { db } = c.var
+  const authMode = getAuthMode()
+  if (authMode === 'supabase' || authMode === 'authentik') {
+    throw new HTTPException(403, { message: 'Local user creation is unavailable' })
+  }
 
-  if (requireSuperUser) {
-    const [superUser] = await db.library
-      .select({ id: userTable.id })
-      .from(userTable)
-      .where(eq(userTable.status, statusEnum.normal))
-      .orderBy(asc(userTable.createdAt))
-      .limit(1)
-    if (!superUser || superUser.id !== c.var.currentUser?.id) {
-      throw new HTTPException(403, { message: 'Forbidden' })
-    }
+  if (mustBeSuperUser) {
+    await requireSuperUser()
   }
 
   const [existing] = await db.library
@@ -41,10 +38,6 @@ export async function createUser({
     throw new HTTPException(409, { message: 'Username already exists' })
   }
 
-  const authMode = getAuthMode()
-  if (authMode === 'supabase') {
-    throw new HTTPException(403, { message: 'Local user creation is unavailable' })
-  }
   if (authMode === 'local' && !password) {
     throw new HTTPException(400, { message: 'Password is required' })
   }

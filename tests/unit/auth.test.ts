@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { describe, it } from 'node:test'
-import { getSafeRedirectTo, getSafeRouterRedirectTo, resolveAuthMode } from '#@/utils/server/auth.ts'
+import { Hono } from 'hono'
+import { contextStorage } from 'hono/context-storage'
+import { getAuthMode, getSafeRedirectTo, getSafeRouterRedirectTo, resolveAuthMode } from '#@/utils/server/auth.ts'
+import { getAuthentikLogoutUrl } from '#@/utils/server/authentik.ts'
 import { getOidcConfiguration, getOidcUsernameAndRoles } from '#@/utils/server/oidc.ts'
 import { resolveRequestUrl } from '#@/utils/server/request-url.ts'
 
@@ -102,6 +106,112 @@ await describe('authentication helpers', async () => {
         'node',
       ),
     )
+  })
+
+  await it('requires an explicit Node proxy mode and independent, header-safe secrets', () => {
+    const secret = randomBytes(16).toString('hex')
+    const settings = {
+      RETROASSEMBLY_RUN_TIME_AUTH_MODE: 'authentik',
+      RETROASSEMBLY_RUN_TIME_AUTHENTIK_PROXY_SECRET: secret,
+    }
+    const split = { ...settings, RETROASSEMBLY_RUN_TIME_AUTH_MODE: 'split' }
+    assert.equal(resolveAuthMode(settings, 'node'), 'authentik')
+    assert.equal(resolveAuthMode({ ...settings, RETROASSEMBLY_RUN_TIME_AUTH_MODE: 'external' }, 'node'), 'authentik')
+    assert.equal(resolveAuthMode(split, 'node'), 'split')
+    assert.equal(
+      resolveAuthMode({ ...split, RETROASSEMBLY_RUN_TIME_LOCAL_PROXY_SECRET: randomBytes(32).toString('hex') }, 'node'),
+      'split',
+    )
+    for (const config of [settings, split]) {
+      assert.throws(() => resolveAuthMode(config, 'workerd'), /Node/u)
+      for (const invalid of ['', secret.slice(1), `${secret}\t`, `${secret}é`, ` ${secret}`]) {
+        assert.throws(
+          () => resolveAuthMode({ ...config, RETROASSEMBLY_RUN_TIME_AUTHENTIK_PROXY_SECRET: invalid }, 'node'),
+          /AUTHENTIK_PROXY_SECRET/u,
+        )
+      }
+      for (const key of ['OIDC_ISSUER', 'OIDC_REQUIRED_ROLE', 'OIDC_SCOPES', 'SUPABASE_ANON_KEY', 'SUPABASE_URL']) {
+        assert.throws(
+          () => resolveAuthMode({ ...config, [`RETROASSEMBLY_RUN_TIME_${key}`]: 'configured' }, 'node'),
+          /OIDC or Supabase/u,
+        )
+      }
+    }
+    assert.throws(() => resolveAuthMode({ RETROASSEMBLY_RUN_TIME_AUTH_MODE: 'unknown' }, 'node'), /AUTH_MODE/u)
+    assert.throws(() => resolveAuthMode({ RETROASSEMBLY_RUN_TIME_AUTHENTIK_ADMIN_UID: 'uid' }, 'node'), /Proxy/u)
+    assert.throws(() => resolveAuthMode({ RETROASSEMBLY_RUN_TIME_LOCAL_PROXY_SECRET: secret }, 'node'), /Proxy/u)
+    assert.throws(
+      () => resolveAuthMode({ ...settings, RETROASSEMBLY_RUN_TIME_LOCAL_PROXY_SECRET: secret }, 'node'),
+      /split/u,
+    )
+    assert.throws(
+      () => resolveAuthMode({ ...split, RETROASSEMBLY_RUN_TIME_LOCAL_PROXY_SECRET: secret }, 'node'),
+      /different/u,
+    )
+    assert.throws(
+      () => resolveAuthMode({ ...split, RETROASSEMBLY_RUN_TIME_LOCAL_PROXY_SECRET: 'short' }, 'node'),
+      /LOCAL_PROXY_SECRET/u,
+    )
+    assert.throws(
+      () => resolveAuthMode({ ...settings, RETROASSEMBLY_RUN_TIME_AUTHENTIK_REQUIRED_GROUP: 'A|B' }, 'node'),
+      /GROUP/u,
+    )
+  })
+
+  await it('checks the direct Node peer as well as the URL and proxy markers in split mode', async (t) => {
+    t.mock.property(process, 'env', {
+      RETROASSEMBLY_RUN_TIME_AUTH_MODE: 'split',
+      RETROASSEMBLY_RUN_TIME_AUTHENTIK_PROXY_SECRET: randomBytes(32).toString('hex'),
+    })
+    const app = new Hono().use(contextStorage()).get('/', (c) => c.text(getAuthMode()))
+    async function mode(remoteAddress: string, hostname: string, headers?: HeadersInit) {
+      const response = await app.request(
+        `http://${hostname}/`,
+        { headers },
+        { incoming: { socket: { remoteAddress } } },
+      )
+      return await response.text()
+    }
+    assert.equal(await mode('::ffff:127.0.0.1', '127.0.0.1:8000'), 'local')
+    assert.equal(await mode('::1', '[::1]'), 'local')
+    assert.equal(await mode('127.0.0.2', 'localhost', { 'X-RetroAssembly-Account': 'save-owner' }), 'local')
+    assert.equal(await mode('::ffff:192.0.2.1', 'localhost'), 'authentik')
+    assert.equal(await mode('127.0.0.1', '127.arcade.example'), 'authentik')
+    for (const marker of ['Via', 'X-Forwarded-Port', 'X-Authentik-Email', 'X-RetroAssembly-Proxy-Secret']) {
+      assert.equal(await mode('127.0.0.1', 'localhost', { [marker]: '' }), 'authentik', marker)
+    }
+  })
+
+  await it('accepts only HTTPS or unambiguous origin-relative Authentik logout destinations', () => {
+    const settings = {
+      RETROASSEMBLY_RUN_TIME_AUTH_MODE: 'external',
+      RETROASSEMBLY_RUN_TIME_AUTHENTIK_PROXY_SECRET: randomBytes(32).toString('hex'),
+    }
+    assert.equal(getAuthentikLogoutUrl(''), '/outpost.goauthentik.io/sign_out')
+    for (const url of ['https://id.example/logout?next=%2F', '/auth/sign-out?next=%2F']) {
+      assert.equal(
+        resolveAuthMode({ ...settings, RETROASSEMBLY_RUN_TIME_AUTHENTIK_LOGOUT_URL: url }, 'node'),
+        'authentik',
+      )
+      assert.equal(getAuthentikLogoutUrl(url), url)
+    }
+    for (const url of [
+      'http://id.example/logout',
+      'https://user:password@id.example/logout',
+      'https:///external.example',
+      '//external.example',
+      '/a/%2e%2e//external.example',
+      String.raw`/\external.example`,
+      '/%2Fexternal.example',
+      '/path\r\nLocation: /other',
+      'logout',
+    ]) {
+      assert.throws(
+        () => resolveAuthMode({ ...settings, RETROASSEMBLY_RUN_TIME_AUTHENTIK_LOGOUT_URL: url }, 'node'),
+        /AUTHENTIK_LOGOUT_URL/u,
+        url,
+      )
+    }
   })
 
   await it('reads OIDC usernames and role arrays', () => {

@@ -1,5 +1,6 @@
 {
   "auth.accessApplication": "Acessar a aplicação",
+  "auth.accountsManagedByAuthentik": "As contas são gerenciadas pelo Authentik.",
   "auth.addUser": "Adicionar Usuário",
   "auth.agreeToTermsPrefix": "Ao clicar no botão, você concorda com nossa",
   "auth.canAlwaysLogBackIn": "Você sempre pode entrar novamente a qualquer momento.",
@@ -34,6 +35,7 @@
   "auth.repeatPassword": "Repetir senha",
   "auth.samePasswordError": "A nova senha é igual à senha atual",
   "auth.showPassword": "Mostrar senha",
+  "auth.signedInAs": "Sessão iniciada como {{username}}",
   "auth.superUser": "Super Usuário",
   "auth.updatePassword": "Atualizar Senha",
   "auth.username": "Nome de usuário",

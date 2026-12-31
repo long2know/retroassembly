@@ -1,11 +1,10 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
-import { getContext } from 'hono/context-storage'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { isMountedLibraryEnabled } from '#@/constants/env.ts'
 import { isPlatformName, type PlatformName } from '#@/constants/platform.ts'
-import { getSuperUser } from '#@/controllers/users/get-super-user.ts'
+import { canRestoreMountedGames } from '#@/controllers/users/get-super-user.ts'
 import { getMountedLibrary } from '#@/utils/server/mounted-library-runtime.ts'
 
 function requireMountedLibrary() {
@@ -18,9 +17,7 @@ function requireMountedLibrary() {
 
 async function requireMountedLibraryAdministrator() {
   const library = requireMountedLibrary()
-  const { currentUser } = getContext().var
-  const superUser = await getSuperUser()
-  if (!superUser || superUser.id !== currentUser?.id) {
+  if (!(await canRestoreMountedGames())) {
     throw new HTTPException(403, { message: 'Forbidden' })
   }
   return library

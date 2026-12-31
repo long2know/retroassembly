@@ -1,5 +1,6 @@
 {
   "auth.accessApplication": "Otevřít aplikaci",
+  "auth.accountsManagedByAuthentik": "Účty spravuje Authentik.",
   "auth.addUser": "Přidat Uživatele",
   "auth.agreeToTermsPrefix": "Kliknutím na tlačítko souhlasíte s našimi",
   "auth.canAlwaysLogBackIn": "Můžete se kdykoli znovu přihlásit.",
@@ -34,6 +35,7 @@
   "auth.repeatPassword": "Opakujte heslo",
   "auth.samePasswordError": "Nové heslo je stejné jako aktuální heslo",
   "auth.showPassword": "Zobrazit heslo",
+  "auth.signedInAs": "Přihlášený uživatel: {{username}}",
   "auth.superUser": "Super Uživatel",
   "auth.updatePassword": "Aktualizovat heslo",
   "auth.username": "Uživatelské jméno",
