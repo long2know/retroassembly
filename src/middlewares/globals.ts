@@ -1,19 +1,26 @@
-import { asc, eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { Context } from 'hono'
 import { accepts } from 'hono/accepts'
 import { getCookie } from 'hono/cookie'
 import { createMiddleware } from 'hono/factory'
 import { match } from 'path-to-regexp'
+import type { AuthMode } from '#@/constants/auth.ts'
 import { getRunTimeEnv } from '#@/constants/env.ts'
 import type { ResolvedPreference } from '#@/constants/preference.ts'
 import { getPreference } from '#@/controllers/preference/get-preference.ts'
+import { getAuthentikUser } from '#@/controllers/users/get-authentik-user.ts'
 import { getCurrentUser } from '#@/controllers/users/get-current-user.ts'
-import { libraryModeEnum, statusEnum, userTable } from '#@/databases/schema.ts'
+import { getManagedUserCondition, getSuperUser } from '#@/controllers/users/get-super-user.ts'
+import { libraryModeEnum, userTable } from '#@/databases/schema.ts'
 import { locales } from '#@/locales/locales.ts'
 import { defaultLanguage, i18n } from '#@/utils/isomorphic/i18n.ts'
+import { getAuthMode } from '#@/utils/server/auth.ts'
+import { proxySecretHeader } from '#@/utils/server/authentik.ts'
 
 declare module 'hono' {
   interface ContextVariableMap {
+    authentik?: ReturnType<typeof getAuthentikUser>
+    authMode: AuthMode
     authorized: boolean
     currentUser: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>
     detectedLanguage: string
@@ -63,13 +70,10 @@ function getLanguage(c: Context) {
   return language
 }
 
-async function getTempUserOrCurrentUser(c: Context) {
-  const runtimeEnv = getRunTimeEnv()
-
+async function getTempUserOrCurrentUser(c: Context, supervisorIds: string) {
   let currentUser = await getCurrentUser()
 
-  const isSupervisor =
-    currentUser?.id && runtimeEnv.RETROASSEMBLY_RUN_TIME_SUPERVISER_USER_IDS.split(',').includes(currentUser?.id)
+  const isSupervisor = currentUser?.id && supervisorIds.split(',').includes(currentUser.id)
 
   if (isSupervisor) {
     const tempUserId = getCookie(c, 'temp-user-id') || c.req.query('temp-user-id')
@@ -80,7 +84,14 @@ async function getTempUserOrCurrentUser(c: Context) {
           currentUser = { ...data.user, libraryMode: libraryModeEnum.isolated }
         }
       } else {
-        currentUser = { id: tempUserId, libraryMode: libraryModeEnum.isolated, username: '' }
+        const [managedUser] = await c.var.db.library
+          .select({ id: userTable.id })
+          .from(userTable)
+          .where(and(eq(userTable.id, tempUserId), getManagedUserCondition()))
+          .limit(1)
+        if (managedUser) {
+          currentUser = { id: tempUserId, libraryMode: libraryModeEnum.isolated, username: '' }
+        }
       }
     }
   }
@@ -89,10 +100,27 @@ async function getTempUserOrCurrentUser(c: Context) {
 
 export function globals() {
   return createMiddleware(async (c, next) => {
-    const token = c.req.header('Authorization')?.replace('Bearer ', '') || getCookie(c, 'token') || ''
-    c.set('token', token)
-
-    const currentUser = await getTempUserOrCurrentUser(c)
+    const env = getRunTimeEnv()
+    const authMode = getAuthMode()
+    c.set('authMode', authMode)
+    const proxyEnabled = env.RETROASSEMBLY_RUN_TIME_AUTH_MODE !== 'default'
+    if (proxyEnabled) {
+      c.header('Cache-Control', 'private, no-store')
+    }
+    let currentUser
+    if (authMode === 'authentik') {
+      const authentik = getAuthentikUser()
+      c.set('authentik', authentik)
+      c.set('token', '')
+      currentUser = authentik.user
+    } else {
+      const token = c.req.header('Authorization')?.replace('Bearer ', '') || getCookie(c, 'token') || ''
+      c.set('token', token)
+      currentUser = await getTempUserOrCurrentUser(c, env.RETROASSEMBLY_RUN_TIME_SUPERVISER_USER_IDS)
+    }
+    if (proxyEnabled) {
+      c.req.raw.headers.delete(proxySecretHeader)
+    }
     c.set('authorized', Boolean(currentUser))
     c.set('unauthorized', !currentUser)
     if (currentUser) {
@@ -101,12 +129,7 @@ export function globals() {
       // Compute effective library user ID
       let effectiveLibraryUserId = currentUser.id
       if (currentUser.libraryMode === libraryModeEnum.shared) {
-        const [superUser] = await c.var.db.library
-          .select({ id: userTable.id })
-          .from(userTable)
-          .where(eq(userTable.status, statusEnum.normal))
-          .orderBy(asc(userTable.createdAt))
-          .limit(1)
+        const superUser = await getSuperUser()
         if (superUser && superUser.id !== currentUser.id) {
           effectiveLibraryUserId = superUser.id
         }
@@ -126,5 +149,8 @@ export function globals() {
     c.set('t', i18n.t)
 
     await next()
+    if (proxyEnabled) {
+      c.header('Cache-Control', 'private, no-store')
+    }
   })
 }

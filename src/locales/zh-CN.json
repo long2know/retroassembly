@@ -1,5 +1,6 @@
 {
   "auth.accessApplication": "访问应用",
+  "auth.accountsManagedByAuthentik": "账户由 Authentik 管理。",
   "auth.addUser": "添加用户",
   "auth.agreeToTermsPrefix": "点击按钮即表示您同意我们的",
   "auth.canAlwaysLogBackIn": "您可以随时重新登录。",
@@ -34,6 +35,7 @@
   "auth.repeatPassword": "重复密码",
   "auth.samePasswordError": "新密码与当前密码相同",
   "auth.showPassword": "显示密码",
+  "auth.signedInAs": "当前登录用户：{{username}}",
   "auth.superUser": "超级用户",
   "auth.updatePassword": "更新密码",
   "auth.username": "用户名",

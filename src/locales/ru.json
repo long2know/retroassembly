@@ -1,5 +1,6 @@
 {
   "auth.accessApplication": "Открыть приложение",
+  "auth.accountsManagedByAuthentik": "Аккаунтами управляет Authentik.",
   "auth.addUser": "Добавить Пользователя",
   "auth.agreeToTermsPrefix": "Нажимая кнопку, вы соглашаетесь с нашей",
   "auth.canAlwaysLogBackIn": "Вы всегда можете войти обратно в любое время.",
@@ -34,6 +35,7 @@
   "auth.repeatPassword": "Повторите пароль",
   "auth.samePasswordError": "Новый пароль совпадает с текущим паролем",
   "auth.showPassword": "Показать пароль",
+  "auth.signedInAs": "Вы вошли как {{username}}",
   "auth.superUser": "Супер Пользователь",
   "auth.updatePassword": "Обновить пароль",
   "auth.username": "Имя пользователя",

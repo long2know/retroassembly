@@ -22,7 +22,7 @@ curl --fail --location --output compose.yaml \
 export DOCKER_DATA=/your/application-data-parent
 # For a new installation only; do not alter an existing collection or app-data ownership blindly.
 mkdir -p "$DOCKER_DATA/retroassembly/data"
-docker compose --env-file /dev/null -f compose.yaml config
+docker compose --env-file /dev/null -f compose.yaml config --quiet
 docker compose --env-file /dev/null -f compose.yaml pull
 docker compose --env-file /dev/null -f compose.yaml up -d --no-build
 ```
@@ -45,9 +45,16 @@ a live `.env`; credentials and personal configuration must never be committed.
 | `RETROASSEMBLY_IMAGE`                                | `ghcr.io/long2know/retroassembly:latest`              |
 | `BASE_URL`                                           | `/`; optional runtime application path prefix         |
 | `PUID`, `PGID`                                       | `1000`, `1000`                                        |
+| `RETROASSEMBLY_HTTP_BIND`                            | Unset; Docker's default (normally all interfaces)     |
 | `RETROASSEMBLY_HTTP_PORT`                            | `8910`                                                |
 | `RETROASSEMBLY_ROM_SOURCE`                           | `/mnt/emu/Emulation/roms`                             |
 | `RETROASSEMBLY_BIOS_SOURCE`                          | `/mnt/emu/Emulation/bios`                             |
+| `RETROASSEMBLY_RUN_TIME_AUTH_MODE`                   | `default`; [forward auth](#authentik-forward-auth)    |
+| `RETROASSEMBLY_RUN_TIME_AUTHENTIK_PROXY_SECRET`      | Unset; required for `authentik`, `external`, `split`  |
+| `RETROASSEMBLY_RUN_TIME_AUTHENTIK_REQUIRED_GROUP`    | Unset; no additional group check                      |
+| `RETROASSEMBLY_RUN_TIME_AUTHENTIK_ADMIN_UID`         | Unset; no Authentik mounted administrator             |
+| `RETROASSEMBLY_RUN_TIME_AUTHENTIK_LOGOUT_URL`        | Unset; defaults to `/outpost.goauthentik.io/sign_out` |
+| `RETROASSEMBLY_RUN_TIME_LOCAL_PROXY_SECRET`          | Unset; optional private listener for `split` only     |
 | `RETROASSEMBLY_RUN_TIME_ENABLE_SHARED_ROM_LIBRARY`   | `true`                                                |
 | `RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY`         | `true`                                                |
 | `RETROASSEMBLY_RUN_TIME_SHARED_ROM_DIRECTORY`        | `/app/roms`                                           |
@@ -107,7 +114,9 @@ There is deliberately **no trailing slash on `proxy_pass`**: nginx must forward
 `/retroassembly/library` unchanged. Restrict direct access to the application when trusting
 proxy-supplied host/protocol headers. Requests outside the configured prefix return `404`;
 configure other locations independently. Use the same rule with the full nested prefix.
-Health/readiness probes must use `<prefix>/login` rather than `/login`.
+For normal login, health/readiness probes must use `<prefix>/login` rather than `/login`.
+With [forward auth](#authentik-forward-auth), use the protected configuration below instead
+of this location and expect unauthenticated probes to be challenged.
 
 Local accounts keep their existing data. For OIDC, register
 `https://arcade.example/retroassembly/login/oidc/callback` with the provider; if
@@ -117,6 +126,176 @@ redirect URL in Supabase (the provider's Supabase callback itself is unchanged).
 OAuth-flow cookies are scoped to the application path. External provider/CDN URLs remain
 external. This runtime deployment option targets the Node/Docker image; Workers retain
 their root-hosted configuration.
+
+## Authentik forward auth
+
+This is opt-in for **Node/Docker**, not Workers. `RETROASSEMBLY_RUN_TIME_AUTH_MODE` selects:
+
+- `default`: unchanged local, OIDC or Supabase selection. The sample uses local accounts.
+  Leave all Authentik and local proxy settings empty in this mode.
+- `authentik` (alias `external`): require Authentik on every app request, including local
+  access. No second RetroAssembly login or fallback to local sessions.
+- `split`: the same protection except on a trusted local connection as described below.
+  Leave OIDC and Supabase settings out of both forward-auth modes.
+
+The public proxy must supply `X-RetroAssembly-Proxy-Secret` and the outpost's
+`X-Authentik-Uid` and `X-Authentik-Username`. Each UID gets a separate passwordless profile
+outside local account management. The displayed username may change or match another user;
+it never links accounts or transfers saves.
+Optionally require one exact, case-sensitive group in `X-Authentik-Groups` (e.g. `players`
+in `family|players`). `RETROASSEMBLY_RUN_TIME_AUTHENTIK_ADMIN_UID` grants one exact UID
+only the existing privileged mounted actions (listing and restoring hidden games). It
+doesn't bypass group checks or make other library actions such as scans admin-only.
+
+### Public origin
+
+Configure an Authentik **Forward auth (single application)** provider for the public HTTPS
+origin (here `https://arcade.example`), apply your access policy and assign it to an outpost.
+Keep the app and outpost upstreams private. With nginx on the Docker host, bind the app to
+loopback as below. For a containerized proxy, remove `ports` entirely and use
+`http://retroassembly:8000` on an isolated network. Never expose the backend as a second
+public entry point.
+
+Generate each proxy secret once (e.g. `openssl rand -hex 32`): use at least 32 printable
+ASCII characters without leading or trailing whitespace. Supply the same value to Compose and the
+corresponding private nginx configuration, **not** to the browser or Authentik. Keep secrets
+out of source control, shell history, logs and shared config dumps. For example, in Bash,
+keeping the usual data and mount exports:
+
+```bash
+export RETROASSEMBLY_HTTP_BIND=127.0.0.1
+export RETROASSEMBLY_RUN_TIME_AUTH_MODE=authentik
+read -rsp 'Authentik proxy secret: ' RETROASSEMBLY_RUN_TIME_AUTHENTIK_PROXY_SECRET
+export RETROASSEMBLY_RUN_TIME_AUTHENTIK_PROXY_SECRET
+# Optional:
+# export RETROASSEMBLY_RUN_TIME_AUTHENTIK_REQUIRED_GROUP=players
+# export BASE_URL=/games/retroassembly
+```
+
+Use nginx with `auth_request` ([Authentik reference](https://docs.goauthentik.io/add-secure-apps/providers/proxy/server_nginx/)).
+Use dedicated HTTPS virtual hosts with one exact `server_name` each and reject unknown hosts.
+The shared `/etc/nginx/snippets/retroassembly.conf` and the locations below replace or clear
+the identity, secret and forwarding headers the app reads. Strip any additional custom
+`X-Authentik-*` headers at ingress. Preserve ordinary React Router request headers and
+`X-RetroAssembly-Account` for private NES saves. Omit the trailing slash on `proxy_pass`
+to preserve `BASE_URL`.
+
+```nginx
+proxy_pass http://127.0.0.1:8910;
+proxy_set_header Host $server_name;
+proxy_set_header Forwarded "";
+proxy_set_header X-Forwarded-Host $server_name;
+proxy_set_header X-Forwarded-Proto https;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Authentik-Name "";
+proxy_set_header X-Authentik-Email "";
+proxy_set_header X-Authentik-Entitlements "";
+proxy_set_header X-Authentik-Jwt "";
+```
+
+Inside the public TLS server, protect **every** app path, including APIs, files, assets,
+`.data` and `__manifest`. Do not add bypass locations or shared response caching. Only
+the outpost handles `/outpost.goauthentik.io/` at the origin root, even with `BASE_URL`.
+Replace the example outpost address and secret placeholder in a restricted nginx config.
+
+```nginx
+server_name arcade.example;
+
+location ^~ /outpost.goauthentik.io/ {
+    proxy_pass http://127.0.0.1:9000;
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $server_name;
+    proxy_set_header X-Original-URL https://$server_name$request_uri;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header User-Agent $http_user_agent;
+}
+
+location ^~ / {
+    auth_request /outpost.goauthentik.io/auth/nginx;
+    error_page 401 = @authentik_signin;
+    auth_request_set $auth_cookie $upstream_http_set_cookie;
+    add_header Set-Cookie $auth_cookie always;
+    auth_request_set $auth_uid $upstream_http_x_authentik_uid;
+    auth_request_set $auth_username $upstream_http_x_authentik_username;
+    auth_request_set $auth_groups $upstream_http_x_authentik_groups;
+    proxy_set_header X-Authentik-Uid $auth_uid;
+    proxy_set_header X-Authentik-Username $auth_username;
+    proxy_set_header X-Authentik-Groups $auth_groups;
+    proxy_set_header Authorization "";
+    proxy_set_header X-RetroAssembly-Proxy-Secret "<authentik-proxy-secret>";
+    include /etc/nginx/snippets/retroassembly.conf;
+}
+
+location @authentik_signin {
+    internal;
+    add_header Set-Cookie $auth_cookie always;
+    return 302 https://$server_name/outpost.goauthentik.io/start?rd=https://$server_name$request_uri;
+}
+```
+
+Logout goes to the outpost's `/outpost.goauthentik.io/sign_out`. To override it, set
+`RETROASSEMBLY_RUN_TIME_AUTHENTIK_LOGOUT_URL` to a trusted HTTPS URL or root-relative path.
+Do not prepend `BASE_URL` to the outpost path.
+
+### Split: private local login
+
+In `split`, direct local login requires **both** an unforwarded loopback socket peer and a
+`localhost` or loopback Host, without identity headers. A LAN address, forwarded client IP
+or Host alone is not enough. **Docker NAT is not loopback**, even with a loopback publish.
+
+For Docker, keep the public configuration above and add a separate, firewall- and ACL-limited
+HTTPS listener for local accounts. Give it a **different** 32+ character printable ASCII
+secret on the same header. Never select this listener by a client header on the public port.
+Only this private listener sends the local secret, with **no** Authentik identity headers.
+All other requests require Authentik.
+
+```bash
+export RETROASSEMBLY_RUN_TIME_AUTH_MODE=split
+read -rsp 'Private proxy secret: ' RETROASSEMBLY_RUN_TIME_LOCAL_PROXY_SECRET
+export RETROASSEMBLY_RUN_TIME_LOCAL_PROXY_SECRET
+```
+
+```nginx
+# In a separate TLS server; replace the private address, allowed network and secret.
+listen 192.168.50.10:443 ssl;
+server_name arcade.internal.example;
+location ^~ / {
+    allow 192.168.50.0/24;
+    deny all;
+    proxy_set_header X-Authentik-Uid "";
+    proxy_set_header X-Authentik-Username "";
+    proxy_set_header X-Authentik-Groups "";
+    proxy_set_header X-RetroAssembly-Proxy-Secret "<local-proxy-secret>";
+    include /etc/nginx/snippets/retroassembly.conf;
+}
+```
+
+### Apply, verify and revert
+
+Keep the selected exports in effect for every recreation. Run `nginx -t`, then recreate
+the app and reload nginx. `config --quiet` validates Compose without printing secrets.
+
+```sh
+docker compose --env-file /dev/null -f compose.yaml config --quiet
+docker compose --env-file /dev/null -f compose.yaml up -d --no-build
+```
+
+In a fresh browser, open `<prefix>/library` on the public host. Check for an Authentik
+challenge, direct return to the library, successful file/API requests, and outpost logout.
+Verify a second UID sees separate saves, a missing required group is denied, and only the
+configured UID has privileged mounted controls. In `split`, check that the private host
+shows local login only from the allowed network and that local login does not grant public
+access.
+
+To revert, restrict access first. Set `RETROASSEMBLY_RUN_TIME_AUTH_MODE=default`, unset
+the Authentik settings and local proxy secret, restore the original proxy and login settings,
+and recreate the container. Verify the original login before reopening access. Do not delete
+app data or remap accounts. For an image downgrade, follow [digest rollback](#pull-update-and-rollback).
 
 ## ROM indexing and metadata controls
 

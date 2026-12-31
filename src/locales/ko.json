@@ -1,5 +1,6 @@
 {
   "auth.accessApplication": "애플리케이션에 접속",
+  "auth.accountsManagedByAuthentik": "계정은 Authentik에서 관리합니다.",
   "auth.addUser": "사용자 추가",
   "auth.agreeToTermsPrefix": "버튼을 클릭하면 당사의",
   "auth.canAlwaysLogBackIn": "언제든지 다시 로그인할 수 있습니다.",
@@ -34,6 +35,7 @@
   "auth.repeatPassword": "비밀번호 다시 입력",
   "auth.samePasswordError": "새 비밀번호가 현재 비밀번호와 동일합니다",
   "auth.showPassword": "비밀번호 표시",
+  "auth.signedInAs": "{{username}} 계정으로 로그인 중",
   "auth.superUser": "슈퍼 사용자",
   "auth.updatePassword": "비밀번호 업데이트",
   "auth.username": "사용자 이름",

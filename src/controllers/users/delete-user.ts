@@ -1,37 +1,26 @@
-import { and, asc, eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { getContext } from 'hono/context-storage'
 import { HTTPException } from 'hono/http-exception'
 import { sessionTable, statusEnum, userTable } from '#@/databases/schema.ts'
+import { getManagedUserCondition, requireSuperUser } from './get-super-user.ts'
 
 export async function deleteUser(userIdToDelete: string) {
-  const c = getContext()
-  const { currentUser, db } = c.var
-
-  // Get first user (super user) by createdAt timestamp
-  const [superUser] = await db.library
-    .select()
-    .from(userTable)
-    .where(eq(userTable.status, statusEnum.normal))
-    .orderBy(asc(userTable.createdAt))
-    .limit(1)
-
-  // Verify current user is super user
-  if (!superUser || superUser.id !== currentUser.id) {
-    throw new HTTPException(403, { message: 'Forbidden' })
-  }
+  const { currentUser, db } = getContext().var
+  await requireSuperUser()
 
   // Prevent self-deletion
   if (userIdToDelete === currentUser.id) {
     throw new HTTPException(400, { message: 'Cannot delete yourself' })
   }
 
-  // Prevent deleting super user
-  if (userIdToDelete === superUser.id) {
-    throw new HTTPException(400, { message: 'Cannot delete super user' })
+  const [deleted] = await db.library
+    .update(userTable)
+    .set({ status: statusEnum.deleted })
+    .where(and(eq(userTable.id, userIdToDelete), getManagedUserCondition()))
+    .returning({ id: userTable.id })
+  if (!deleted) {
+    throw new HTTPException(404, { message: 'User not found' })
   }
-
-  // Soft delete user (set status to deleted)
-  await db.library.update(userTable).set({ status: statusEnum.deleted }).where(eq(userTable.id, userIdToDelete))
 
   // Invalidate all sessions for this user
   await db.library

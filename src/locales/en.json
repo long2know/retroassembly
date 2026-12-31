@@ -1,5 +1,6 @@
 {
   "auth.accessApplication": "Access the application",
+  "auth.accountsManagedByAuthentik": "Accounts are managed by Authentik.",
   "auth.addUser": "Add User",
   "auth.agreeToTermsPrefix": "By clicking the button, you agree to our",
   "auth.canAlwaysLogBackIn": "You can always log back in at any time.",
@@ -34,6 +35,7 @@
   "auth.repeatPassword": "Repeat password",
   "auth.samePasswordError": "The new password is the same as the current password",
   "auth.showPassword": "Show password",
+  "auth.signedInAs": "Signed in as {{username}}",
   "auth.superUser": "Super User",
   "auth.updatePassword": "Update Password",
   "auth.username": "Username",

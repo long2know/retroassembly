@@ -7,6 +7,9 @@ import { getAuthMode } from '#@/utils/server/auth.ts'
 export async function getCurrentUser() {
   const c = getContext()
   const authMode = getAuthMode()
+  if (authMode === 'authentik') {
+    return c.var.authentik?.user
+  }
   if (authMode === 'supabase') {
     const { supabase } = c.var
     if (!supabase) {

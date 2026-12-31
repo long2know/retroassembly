@@ -1,5 +1,6 @@
 {
   "auth.accessApplication": "アプリケーションにアクセス",
+  "auth.accountsManagedByAuthentik": "アカウントは Authentik で管理されています。",
   "auth.addUser": "ユーザーを追加",
   "auth.agreeToTermsPrefix": "ボタンをクリックすることで、当社の",
   "auth.canAlwaysLogBackIn": "いつでも再度ログインできます。",
@@ -34,6 +35,7 @@
   "auth.repeatPassword": "パスワードを再入力",
   "auth.samePasswordError": "新しいパスワードは現在のパスワードと同じです",
   "auth.showPassword": "パスワードを表示",
+  "auth.signedInAs": "{{username}} としてログイン中",
   "auth.superUser": "スーパーユーザー",
   "auth.updatePassword": "パスワードを更新",
   "auth.username": "ユーザー名",

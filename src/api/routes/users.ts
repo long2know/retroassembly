@@ -6,17 +6,20 @@ import { deleteUser } from '#@/controllers/users/delete-user.ts'
 import { getAllUsers } from '#@/controllers/users/get-all-users.ts'
 import { getCurrentUser } from '#@/controllers/users/get-current-user.ts'
 import { updateUser } from '#@/controllers/users/update-user.ts'
+import { managedAuthOnly } from '#@/middlewares/auth.ts'
 
 export const users = new Hono()
-
-  .get('', async (c) => {
-    const users = await getAllUsers()
-    return c.json(users)
-  })
 
   .get('current', async (c) => {
     const user = await getCurrentUser()
     return c.json(user)
+  })
+
+  .use(managedAuthOnly())
+
+  .get('', async (c) => {
+    const users = await getAllUsers()
+    return c.json(users)
   })
 
   .post(

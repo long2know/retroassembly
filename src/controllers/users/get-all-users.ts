@@ -1,19 +1,11 @@
 import { asc, eq } from 'drizzle-orm'
 import { getContext } from 'hono/context-storage'
-import { HTTPException } from 'hono/http-exception'
-import { sessionTable, statusEnum, userTable } from '#@/databases/schema.ts'
-import { getSuperUser } from './get-super-user.ts'
+import { sessionTable, userTable } from '#@/databases/schema.ts'
+import { getManagedUserCondition, requireSuperUser } from './get-super-user.ts'
 
 export async function getAllUsers() {
-  const c = getContext()
-  const { currentUser, db } = c.var
-
-  const superUser = await getSuperUser()
-
-  // Verify current user is super user
-  if (!superUser || superUser.id !== currentUser.id) {
-    throw new HTTPException(403, { message: 'Forbidden' })
-  }
+  const { db } = getContext().var
+  const superUser = await requireSuperUser()
 
   // Get all users with their most recent activity
   const users = await db.library
@@ -26,7 +18,7 @@ export async function getAllUsers() {
     })
     .from(userTable)
     .leftJoin(sessionTable, eq(sessionTable.userId, userTable.id))
-    .where(eq(userTable.status, statusEnum.normal))
+    .where(getManagedUserCondition())
     .orderBy(asc(userTable.createdAt))
 
   // Group by user and get the most recent activity
