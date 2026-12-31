@@ -13,6 +13,7 @@ export const syntheticAmigaMedia = {
   adf: { create: bootDisk, fileName: 'Homebrew/Teal Signal.adf' },
   adz: { create: () => gzipSync(bootDisk('69f')), fileName: 'Homebrew/Ice Signal.adz' },
   cd32: { create: opticalImage, fileName: 'Phase Signal.iso', system: 'amigacd32' },
+  cdtv: { create: opticalImage, fileName: 'Phase Signal.iso', system: 'cdtv' },
   dms: { create: storedDms, fileName: 'Homebrew/Deep Signal.dms' },
   floppyZip: {
     create: () => floppyZip(bootDisk('2ca')),

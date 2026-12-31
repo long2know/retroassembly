@@ -1,5 +1,5 @@
 import type { CoreName } from './core.ts'
-import { isPlatformName, platformMap, type PlatformName } from './platform.ts'
+import { isAmigaPlatform, isPlatformName, platformMap, type PlatformName } from './platform.ts'
 
 export interface MountedLibrarySettings {
   automaticMetadata: boolean
@@ -77,14 +77,19 @@ export function isAmigaArchiveMedia(path: string) {
   )
 }
 
+const amigaPlaylist: MountedPlaylistFormat = {
+  core: 'puae',
+  extension: '.adf',
+  extensions: [...mountedAmigaFloppyExtensions, '.zip'],
+  maxDiscs: mountedAmigaMaxDiscs,
+  revisionTag: 'mounted-amiga-m3u-v1',
+}
+
 export const mountedPlaylistFormats: Partial<Record<PlatformName, MountedPlaylistFormat>> = {
-  amiga: {
-    core: 'puae',
-    extension: '.adf',
-    extensions: [...mountedAmigaFloppyExtensions, '.zip'],
-    maxDiscs: mountedAmigaMaxDiscs,
-    revisionTag: 'mounted-amiga-m3u-v1',
-  },
+  amiga: amigaPlaylist,
+  amiga600: amigaPlaylist,
+  amiga1200: amigaPlaylist,
+  amigacd32: amigaPlaylist,
   psx: {
     core: 'pcsx_rearmed',
     extension: '.chd',
@@ -216,9 +221,6 @@ export function isCompatiblePlaylistState(playlist?: MountedPlaylist, state?: Mo
 
 const systemAliases: Record<string, PlatformName> = {
   amiga500: 'amiga',
-  amiga600: 'amiga',
-  amiga1200: 'amiga',
-  amigacd32: 'amiga',
   amigawhdload: 'amiga',
   coleco: 'colecovision',
   'commodore amiga': 'amiga',
@@ -261,14 +263,23 @@ export function hasMountedCatalogScope(platform: PlatformName, sourcePath: strin
   return platform !== 'pcengine' || (system !== 'pcenginecd' && system !== 'supergrafx')
 }
 
-export type MountedCatalogPlatform = PlatformName | 'amigacd32'
+export type MountedCatalogPlatform = Exclude<PlatformName, 'amiga600' | 'amiga1200'>
 
 export function getMountedCatalogPlatform(platform: PlatformName, sourcePath = ''): MountedCatalogPlatform {
-  return platform === 'amiga' && sourcePath.split('/', 1)[0].toLowerCase() === 'amigacd32' ? 'amigacd32' : platform
+  if (platform === 'amiga600' || platform === 'amiga1200') {
+    return 'amiga'
+  }
+  if (platform === 'amiga') {
+    const system = sourcePath.split('/', 1)[0].toLowerCase()
+    if (system === 'amigacd32' || system === 'cdtv') {
+      return system
+    }
+  }
+  return platform
 }
 
 export function getMountedLibretroName(platform: MountedCatalogPlatform) {
-  return platform === 'amigacd32' ? 'Commodore - CD32' : platformMap[platform].libretroName
+  return platformMap[platform].libretroName
 }
 
 const knownRomExtensions = new Set([
@@ -285,21 +296,26 @@ export function isMountedPsxPbp(platform: PlatformName, extension: string) {
   return platform === 'psx' && extension.toLowerCase() === '.pbp'
 }
 
-export function getMountedFormat(platform: PlatformName, extension: string, system = '') {
+export function getMountedFormat(platform: PlatformName, extension: string) {
   const ext = extension.toLowerCase()
-  if (platform === 'amiga') {
+  if (platform === 'cdtv') {
+    if (platformMap.cdtv.fileExtensions.includes(ext)) {
+      return { supported: true }
+    }
+    if (isAmigaArchiveMedia(ext) || knownRomExtensions.has(ext)) {
+      return {
+        supported: false,
+        unsupportedReason: 'CDTV accepts only standalone CHD or ISO images. No source conversion is performed.',
+      }
+    }
+  } else if (isAmigaPlatform(platform)) {
     if (ext === '.ipf') {
       return {
         supported: false,
         unsupportedReason: 'IPF disks require CAPSIMG, which is not available in the browser version of PUAE.',
       }
     }
-    if (
-      mountedAmigaFloppyExtensions.includes(ext) ||
-      ext === '.hdf' ||
-      ext === '.hdz' ||
-      ((ext === '.chd' || ext === '.iso') && getMountedCatalogPlatform(platform, system) === 'amigacd32')
-    ) {
+    if (mountedAmigaFloppyExtensions.includes(ext) || ext === '.hdf' || ext === '.hdz') {
       return { supported: true }
     }
   }
@@ -313,10 +329,9 @@ export function getMountedFormat(platform: PlatformName, extension: string, syst
   if (['.cue', '.m3u', '.m3u8', '.iso', '.ccd', '.gdi', '.pbp'].includes(ext)) {
     return {
       supported: false,
-      unsupportedReason:
-        platform === 'amiga'
-          ? 'Use a floppy M3U playlist or a standalone CHD or ISO under amigacd32. No source conversion is performed.'
-          : 'This mounted disc/playlist format is not supported. PlayStation mounts accept standalone CHD, compatible single-disc PBP, or M3U listing only CHDs. No source conversion is performed.',
+      unsupportedReason: isAmigaPlatform(platform)
+        ? 'Use a floppy M3U playlist or a standalone CHD or ISO under amigacd32 or cdtv. No source conversion is performed.'
+        : 'This mounted disc/playlist format is not supported. PlayStation mounts accept standalone CHD, compatible single-disc PBP, or M3U listing only CHDs. No source conversion is performed.',
     }
   }
   if (knownRomExtensions.has(extension.toLowerCase())) {

@@ -1,10 +1,12 @@
 import { getMountedCatalogPlatform } from '#@/constants/mounted-library.ts'
-import { amigaCD32Bioses, platformMap } from '#@/constants/platform.ts'
+import { amigaCD32Bioses, amigaCDTVBioses, platformMap } from '#@/constants/platform.ts'
 
 type BootErrorKey =
   | 'error.amigaArchive'
   | 'error.amigaCD32'
   | 'error.amigaCD32Firmware'
+  | 'error.amigaCDTV'
+  | 'error.amigaCDTVFirmware'
   | 'error.amigaDisk'
   | 'error.amigaDMS'
   | 'error.amigaHardfile'
@@ -29,13 +31,36 @@ export class PuaeBootError extends Error {
 const kickstarts = new Map([
   ['A500', ['kick34005.A500', 'kick33180.A500', 'kick37175.A500', 'kick40063.A600']],
   ['A500PLUS', ['kick37175.A500', 'kick40063.A600']],
-  ['A600', ['kick40063.A600']],
+  ['A600', ['kick37350.A600', 'kick40063.A600']],
   ['A1200', ['kick40068.A1200', 'kick39106.A1200']],
   ['A4030', ['kick40068.A4000']],
 ])
 
+const opticalProfiles = {
+  amigacd32: {
+    bioses: amigaCD32Bioses,
+    firmwareError: 'error.amigaCD32Firmware',
+    imageError: 'error.amigaCD32',
+    model: 'CD32',
+  },
+  cdtv: {
+    bioses: amigaCDTVBioses,
+    firmwareError: 'error.amigaCDTVFirmware',
+    imageError: 'error.amigaCDTV',
+    model: 'CDTV',
+  },
+} as const
+
+export function getPuaeDiscProfile(mountedPath?: string) {
+  const system = getMountedCatalogPlatform('amiga', mountedPath)
+  if (system !== 'amigacd32' && system !== 'cdtv') {
+    throw new PuaeBootError('error.amigaCD32')
+  }
+  return opticalProfiles[system]
+}
+
 interface PuaeProfile {
-  kind: 'cd32' | 'floppy' | 'hardfile' | 'whd'
+  kind: 'cd' | 'floppy' | 'hardfile' | 'whd'
   mountedPath?: string
   name: string
 }
@@ -43,9 +68,6 @@ interface PuaeProfile {
 const defaultProfile: PuaeProfile = { kind: 'floppy', name: '' }
 
 function automaticModel({ kind, mountedPath = '', name }: PuaeProfile, selected: string) {
-  if (kind === 'cd32') {
-    return 'CD32'
-  }
   if (selected === 'kick37175.A500') {
     return 'A500PLUS'
   }
@@ -55,8 +77,12 @@ function automaticModel({ kind, mountedPath = '', name }: PuaeProfile, selected:
   if (selected !== 'auto' && selected !== 'aros') {
     return selected.split('.')[1]
   }
-  if (getMountedCatalogPlatform('amiga', mountedPath) === 'amigacd32') {
+  const system = mountedPath.split('/', 1)[0].toLowerCase()
+  if (system === 'amigacd32' || system === 'amiga1200') {
     return 'A1200'
+  }
+  if (system === 'amiga600') {
+    return 'A600'
   }
   // The core sees only fixed virtual filenames, not ES-DE roots or original model tags.
   const tags = `${mountedPath} ${name}`
@@ -76,20 +102,16 @@ export function puaeConfig(
 ) {
   const selected = settings.puae_kickstart || 'auto'
   const requested = settings.puae_model || 'auto'
-  const cd32 = profile.kind === 'cd32'
-  if (cd32) {
-    if (getMountedCatalogPlatform('amiga', profile.mountedPath) !== 'amigacd32') {
-      throw new PuaeBootError('error.amigaCD32')
-    }
-    if (
-      selected !== 'auto' ||
-      !['auto', 'CD32'].includes(requested) ||
-      amigaCD32Bioses.some(({ name }) => !available.includes(name))
-    ) {
-      throw new PuaeBootError('error.amigaCD32Firmware')
-    }
+  const disc = profile.kind === 'cd' ? getPuaeDiscProfile(profile.mountedPath) : undefined
+  if (
+    disc &&
+    (selected !== 'auto' ||
+      (requested !== 'auto' && requested !== disc.model) ||
+      disc.bioses.some(({ name }) => !available.includes(name)))
+  ) {
+    throw new PuaeBootError(disc.firmwareError)
   }
-  const model = requested === 'auto' ? automaticModel(profile, selected) : requested
+  const model = disc?.model ?? (requested === 'auto' ? automaticModel(profile, selected) : requested)
   const compatible = kickstarts.get(model) ?? []
   const candidates = compatible.filter(
     (name) => available.includes(name) && (profile.kind === 'floppy' || !/^kick3[34]/u.test(name)),
@@ -103,7 +125,7 @@ export function puaeConfig(
     puae_physical_keyboard_pass_through: 'enabled',
     puae_physicalmouse: 'enabled',
     ...settings,
-    puae_kickstart: selected === 'auto' && !cd32 ? candidates[0] || 'aros' : selected,
+    puae_kickstart: selected === 'auto' && !disc ? candidates[0] || 'aros' : selected,
     puae_mapper_reset: 'RETROK_F11',
     puae_model: model,
     puae_use_whdload: 'disabled',

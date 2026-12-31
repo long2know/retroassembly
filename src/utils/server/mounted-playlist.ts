@@ -150,7 +150,7 @@ export async function inspectMountedPlaylists(
 ) {
   const discs = new Map<string, MountedScanItem>()
   const playlists: { format: MountedPlaylistFormat; source: MountedSource }[] = []
-  const folders = new Map<string, MountedSource[]>()
+  const folders = new Map<string, MountedScanItem[]>()
   for (const item of discovered.values()) {
     const { platform, source } = item
     const format = mountedPlaylistFormats[platform]
@@ -163,9 +163,9 @@ export async function inspectMountedPlaylists(
       playlists.push({ format, source })
     }
     const directory = path.posix.dirname(source.path)
-    if (platform === 'amiga' && isMountedPlaylistPath(directory)) {
+    if (format.core === 'puae' && isMountedPlaylistPath(directory)) {
       const members = folders.get(directory) ?? []
-      members.push(source)
+      members.push(item)
       folders.set(directory, members)
     }
   }
@@ -187,10 +187,11 @@ export async function inspectMountedPlaylists(
 
   for (const [directory, members] of folders) {
     const expected = `${directory}/${path.posix.basename(directory)}`
-    const manifests = members.filter((member) => isMountedPlaylistPath(member.path))
+    const manifests = members.map(({ source }) => source).filter((member) => isMountedPlaylistPath(member.path))
     const matching = manifests.filter((member) => member.path.toLowerCase() === expected.toLowerCase())
     let descriptor = matching.length === 1 ? matching[0] : undefined
-    const format = mountedPlaylistFormats.amiga
+    const { platform, source: first } = members[0]
+    const format = mountedPlaylistFormats[platform]
     if (!manifests.length && format && members.length >= 2 && members.length <= format.maxDiscs) {
       const names = await inferAmigaDiskNames(root, directory)
       if (!names) {
@@ -202,16 +203,16 @@ export async function inspectMountedPlaylists(
         continue
       }
       descriptor = {
-        artwork: members[0].artwork,
+        artwork: first.artwork,
         available: true,
-        metadata: members[0].metadata,
+        metadata: first.metadata,
         path: expected,
         playlist: { ...playlist, inferred: true },
         revision: playlist.revision,
       }
       discovered.set(getMountedFileId('roms', expected), {
         fileName: expected.slice(expected.indexOf('/') + 1),
-        platform: 'amiga',
+        platform,
         source: descriptor,
       })
     }

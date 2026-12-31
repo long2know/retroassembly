@@ -3,7 +3,7 @@ import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { Reader, ZipReader, type FileEntry } from '@zip.js/zip.js'
 import type { MountedIdentification } from '#@/constants/mounted-library.ts'
-import { platformMap, type PlatformName } from '#@/constants/platform.ts'
+import { isAmigaPlatform, platformMap, type PlatformName } from '#@/constants/platform.ts'
 import type { romTable } from '#@/databases/schema.ts'
 import {
   getMountedConfiguration,
@@ -186,7 +186,7 @@ export async function getMountedIdentification(rom: MountedRom, root?: MountedRo
     version: 1,
   }
   const extension = path.posix.extname(rom.fileName).toLowerCase()
-  if (rom.platform === 'amiga' && ['.zip', '.lha', '.adz', '.dms', '.hdf', '.hdz'].includes(extension)) {
+  if (isAmigaPlatform(rom.platform) && ['.zip', '.lha', '.adz', '.dms', '.hdf', '.hdz'].includes(extension)) {
     return { ...base, error: 'Amiga archives and hardfiles are identified by filename only' }
   }
   if (source.unsupportedReason || containerExtensions.has(extension)) {

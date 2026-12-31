@@ -1,14 +1,14 @@
 import { Button, Callout, Card, Checkbox, CheckboxCards } from '@radix-ui/themes'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { platforms as allPlatforms } from '#@/constants/platform.ts'
+import { isMountedOnlyPlatform, platforms as allPlatforms } from '#@/constants/platform.ts'
 import { useMountedLibrary } from '#@/pages/library/hooks/use-mounted-library.ts'
 import { usePreference } from '#@/pages/library/hooks/use-preference.ts'
 import { SettingsTitle } from '../settings-title.tsx'
 import { UpdateButton } from '../update-button.tsx'
 import { PlatformCheckboxItem } from './platform-checkbox-item.tsx'
 
-const platforms = allPlatforms.filter((platform) => !['sega32x'].includes(platform.name))
+const platforms = allPlatforms.filter(({ name }) => name !== 'sega32x' && !isMountedOnlyPlatform(name))
 
 export function PlatformSettings() {
   const { t } = useTranslation()

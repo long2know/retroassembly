@@ -518,7 +518,7 @@ test('mounted sources remain immutable through content matching, settings, brows
   await expect(settings.getByRole('checkbox', { exact: true, name: 'NES' })).toBeChecked()
   const enabledPreferences = await page.request.get(appPath('/api/v1/preference'))
   const { ui }: { ui: { platforms: string[] } } = await enabledPreferences.json()
-  expect(ui.platforms.toSorted()).toEqual(['amiga', 'nes', 'psx'])
+  expect(ui.platforms.toSorted()).toEqual(['amiga', 'amiga1200', 'amiga600', 'amigacd32', 'cdtv', 'nes', 'psx'])
   const counts = await mountedStatus()
   expect(
     counts.platforms.find(function nes(platform) {

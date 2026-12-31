@@ -1,7 +1,7 @@
 import { Button, type ButtonProps, DropdownMenu } from '@radix-ui/themes'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { platformMap, type PlatformName } from '#@/constants/platform.ts'
+import { isUploadPlatform, platformMap, type PlatformName } from '#@/constants/platform.ts'
 import { libraryModeEnum } from '#@/databases/schema.ts'
 import { useGlobalLoaderData } from '#@/pages/hooks/use-global-loader-data.ts'
 import { getPlatformIcon } from '#@/utils/client/library.ts'
@@ -16,8 +16,10 @@ export function UploadSelectButton({ variant = 'soft' }: Readonly<{ variant?: Bu
   const [key, setKey] = useState(Date.now)
   const [open, setOpen] = useState(false)
   const [selectedPlatform, setSelectedPlatform] = useState<PlatformName>()
+  const uploadPlatforms = preference.ui.platforms.filter((platform) => isUploadPlatform(platform))
 
   if (
+    uploadPlatforms.length === 0 ||
     currentUser?.libraryMode === libraryModeEnum.shared ||
     (env.RETROASSEMBLY_RUN_TIME_ENABLE_SHARED_ROM_LIBRARY === 'true' &&
       env.RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY === 'true')
@@ -42,7 +44,7 @@ export function UploadSelectButton({ variant = 'soft' }: Readonly<{ variant?: Bu
           </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Content>
-          {preference.ui.platforms.map((platform) => (
+          {uploadPlatforms.map((platform) => (
             <DropdownMenu.Item
               key={platform}
               onClick={() => {

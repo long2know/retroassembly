@@ -47,6 +47,7 @@ import {
   sessionTable,
   stateTable,
   statusEnum,
+  userPreferenceTable,
   userTable,
 } from '#@/databases/schema.ts'
 import { auth } from '#@/middlewares/auth.ts'
@@ -130,8 +131,8 @@ function createFixtureApp(library: ReturnType<typeof createDrizzle>['library']) 
     c.json(await getRomPlayback(await requireRom(c.req.param('id')))),
   )
   app.get('/api/v1/fixture/favorites', async (c) => c.json(await getRoms({ favorite: true })))
-  app.get('/api/v1/fixture/amiga', async (c) =>
-    c.json(await getRoms({ gameFilter: c.req.query('filter'), orderBy: 'released', platform: 'amiga' })),
+  app.get('/api/v1/fixture/amiga600', async (c) =>
+    c.json(await getRoms({ gameFilter: c.req.query('filter'), orderBy: 'released', platform: 'amiga600' })),
   )
   app.route('', api)
   return app
@@ -632,7 +633,7 @@ await describe('optional ES-DE sources', async () => {
       { gamelists: true },
     )
     const before = await sourceSnapshot(path.join(f.root, 'gamelists'))
-    const result = romListResponse.parse(await savedJson(f.request('/fixture/amiga')))
+    const result = romListResponse.parse(await savedJson(f.request('/fixture/amiga600')))
     assert.equal(result.pagination.total, 2)
     const [rom] = result.roms
     assert.equal(rom.gameName, 'Airborne Ranger')
@@ -684,7 +685,7 @@ await describe('optional ES-DE sources', async () => {
       xml.replace('Airborne Ranger</name>', 'New Local Title</name>'),
     )
     await f.mounted.scan()
-    for (const query of ['/fixture/amiga?filter=LOCAL', '/roms/search?query=Local']) {
+    for (const query of ['/fixture/amiga600?filter=LOCAL', '/roms/search?query=Local']) {
       const { roms } = romListResponse.parse(await savedJson(f.request(query)))
       assert.deepEqual(
         roms.map((item) => item.gameName),
@@ -1324,7 +1325,10 @@ await describe('mounted shared library', async () => {
     })
     const before = await sourceSnapshot(f.roms)
     const status = await f.mounted.scan()
-    assert.deepEqual(status.platforms, [{ indexed: 5, platform: 'amiga', unsupported: 0 }])
+    assert.deepEqual(status.platforms, [
+      { indexed: 4, platform: 'amiga', unsupported: 0 },
+      { indexed: 1, platform: 'amiga1200', unsupported: 0 },
+    ])
     const rows = await f.library.select().from(romTable)
     const floppy = rows.find((rom) => rom.fileName === 'Disks/Signal.AdF')
     const installed = rows.find((rom) => rom.fileName === 'WHDLoad/Orbit.ZIP')
@@ -1344,7 +1348,7 @@ await describe('mounted shared library', async () => {
     assert.deepEqual(await sourceSnapshot(f.roms), before)
   })
 
-  await it('keeps four Amiga system paths distinct and recognizes additional media on mounts only', async (t) => {
+  await it('keeps the five Amiga shelves distinct and recognizes additional media on mounts only', async (t) => {
     const systems = ['amiga', 'AMIGA600', 'Amiga1200', 'AmigaCD32']
     const same = 'Nested/Series/Signal.adf'
     const media = [
@@ -1354,6 +1358,8 @@ await describe('mounted shared library', async () => {
       'Amiga1200/4.HDZ',
       'AmigaCD32/5.iso',
       'AmigaCD32/Nested/6.CHD',
+      'CDTV/7.iso',
+      'CDTV/Nested/8.chd',
     ]
     const f = await fixture(t, {
       ...Object.fromEntries(systems.map((system) => [`roms/${system}/${same}`, system])),
@@ -1361,18 +1367,26 @@ await describe('mounted shared library', async () => {
       'roms/amiga/Needs CAPS.ipf': 'preservation format',
       'roms/amiga/Not CD32.iso': 'outside CD32',
       'roms/Amiga600/Not CD32.chd': 'outside CD32',
+      'roms/CDTV/Not optical.adf': 'floppy',
       'roms/nes/Ignore.adz': 'unrelated',
       'roms/psx/Ignore.hdf': 'unrelated',
       'roms/snes/Ignore.ipf': 'unrelated',
     })
     const before = await sourceSnapshot(f.roms)
     const { roms } = await f.list()
-    assert.deepEqual(f.mounted.getStatus().platforms, [{ indexed: 13, platform: 'amiga', unsupported: 3 }])
+    assert.deepEqual(f.mounted.getStatus().platforms, [
+      { indexed: 5, platform: 'amiga', unsupported: 2 },
+      { indexed: 2, platform: 'amiga1200', unsupported: 0 },
+      { indexed: 3, platform: 'amiga600', unsupported: 1 },
+      { indexed: 3, platform: 'amigacd32', unsupported: 0 },
+      { indexed: 3, platform: 'cdtv', unsupported: 1 },
+    ])
     const copies = roms.filter(({ fileName }) => fileName === same)
     assert.equal(new Set(copies.map(({ id }) => id)).size, 4)
     for (const system of systems) {
       const copy = copies.find(({ mountedSource }) => mountedSource?.path === `${system}/${same}`)
       assert.ok(copy)
+      assert.equal(copy.platform, system.toLowerCase())
       const content = await expectStatus(f.request(`/roms/${copy.id}/content`), 200)
       assert.equal(await content.text(), system)
     }
@@ -1395,6 +1409,13 @@ await describe('mounted shared library', async () => {
     launch.set('rom', ipf.id)
     await expectStatus(f.request('/launch_records', { body: launch, method: 'POST' }), 422)
     process.env.RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY = 'false'
+    for (const platform of ['amiga600', 'amiga1200', 'amigacd32', 'cdtv']) {
+      const form = new FormData()
+      form.set('platform', platform)
+      form.set('file', new File(['upload'], platform === 'cdtv' ? 'Signal.iso' : 'Signal.adf'))
+      await expectStatus(f.request('/roms', { body: form, method: 'POST' }), 400)
+      await expectStatus(f.request('/preference/bioses', { body: form, method: 'POST' }), 400)
+    }
     for (const extension of ['.adz', '.dms', '.hdf', '.hdz', '.iso', '.chd', '.ipf']) {
       const form = new FormData()
       form.set('file', new File(['upload'], `Signal${extension}`))
@@ -1405,6 +1426,71 @@ await describe('mounted shared library', async () => {
       })
     }
     assert.deepEqual(await sourceSnapshot(f.roms), before)
+  })
+
+  await it('moves unchanged combined Amiga rows in place, including hidden games and per-user history', async (t) => {
+    const f = await fixture(t, {
+      'roms/amiga/Amiga Hardfiles/Beacon.hdz': 'classic',
+      'roms/amiga600/Hidden.adz': 'hidden',
+      'roms/amiga1200/Amiga Hardfiles/Beacon.hdz': 'aga',
+      'roms/amigacd32/Signal.iso': 'disc',
+      'roms/cdtv/Signal.iso': 'multimedia',
+    })
+    const rows = f.library.select().from(romTable).all()
+    const drive = rows.find((rom) => rom.platform === 'amiga1200')
+    const hidden = rows.find((rom) => rom.platform === 'amiga600')
+    assert.ok(drive && hidden)
+    await f.library.update(romTable).set({ platform: 'amiga' }).where(eq(romTable.platform, 'amiga1200'))
+    await f.library
+      .update(romTable)
+      .set({ platform: 'amiga', status: statusEnum.deleted })
+      .where(eq(romTable.id, hidden.id))
+    await f.library.insert(userPreferenceTable).values([
+      { ui: { platforms: ['amiga', 'nes'] }, userId: 'alice' },
+      { ui: { platforms: ['nes'] }, userId: 'bob' },
+    ])
+    await f.library.insert(favoriteTable).values({ romId: drive.id, userId: 'alice' })
+    await f.library
+      .insert(launchRecordTable)
+      .values({ core: 'puae', platform: 'amiga', romId: drive.id, userId: 'alice' })
+    await expectStatus(f.request('/states', playlistSaveForm(drive.id, 'manual', { core: 'puae' })), 200)
+    const playback = await f.playback(drive.id)
+    assert.ok(playback.state)
+    await f.mounted.scan()
+    const preferences = z.object({ ui: z.object({ platforms: z.array(z.string()) }) })
+    const alice = preferences.parse(await savedJson(f.request('/preference')))
+    assert.deepEqual(alice.ui.platforms.toSorted(), ['amiga', 'amiga1200', 'amigacd32', 'cdtv', 'nes'])
+    const bob = preferences.parse(await savedJson(f.request('/preference', {}, 'bob')))
+    assert.deepEqual(bob.ui.platforms, ['nes'])
+    assert.deepEqual(await f.playback(drive.id), playback)
+    const otherProfile = await f.playback(drive.id, 'bob')
+    assert.equal(otherProfile.state, undefined)
+    const history = z.object({
+      roms: z.array(z.object({ id: z.string(), isFavorite: z.boolean(), platform: z.string() })),
+    })
+    assert.deepEqual(history.parse(await savedJson(f.request('/launch_records'))).roms, [
+      { id: drive.id, isFavorite: true, platform: 'amiga1200' },
+    ])
+    const after = f.library.select().from(romTable).all()
+    assert.equal(after.length, rows.length)
+    for (const original of rows) {
+      const current = after.find((row) => row.id === original.id)
+      assert.equal(current?.platform, original.platform)
+      assert.equal(current?.fileId, original.fileId)
+      assert.deepEqual(current?.mountedSource, original.mountedSource)
+      assert.equal(current?.status, original.id === hidden.id ? statusEnum.deleted : statusEnum.normal)
+    }
+    await expectStatus(
+      f.request('/preference', {
+        body: JSON.stringify({ ui: { platforms: ['amiga'] } }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+      }),
+      200,
+    )
+    await f.mounted.scan()
+    assert.deepEqual(preferences.parse(await savedJson(f.request('/preference'))).ui.platforms, ['amiga'])
+    assert.deepEqual(history.parse(await savedJson(f.request('/launch_records'))).roms, [])
   })
 
   await it('separates CD32 catalog candidates and cover retries from the Amiga computer catalog', async (t) => {
@@ -1475,7 +1561,7 @@ await describe('mounted shared library', async () => {
     ])
     const matched = f.library.select().from(romTable).where(eq(romTable.id, cd.id)).get()
     assert.equal(matched?.mountedSource?.catalogMatch?.id, choice.id)
-    assert.equal(matched?.platform, 'amiga')
+    assert.equal(matched?.platform, 'amigacd32')
   })
 
   await it('upgrades recent Amiga errors and old CD32 misses once without touching manual or other-system rows', async (t) => {
@@ -2157,6 +2243,8 @@ await describe('mounted shared library', async () => {
     const status = await f.mounted.scan()
     assert.equal(status.biosCount, 1)
     assert.deepEqual(f.mounted.getBioses('amiga'), [{ fileId, fileName: 'kick40068.A1200', mounted: true }])
+    assert.deepEqual(f.mounted.getBioses('amiga1200'), f.mounted.getBioses('amiga'))
+    assert.deepEqual(f.mounted.getBioses('cdtv'), [])
     const bios = await expectStatus(f.request(url, {}, 'bob'), 200)
     assert.equal(await bios.text(), synthetic)
     for (const name of ['rom.key', 'something-else.rom']) {
@@ -2182,9 +2270,35 @@ await describe('mounted shared library', async () => {
     for (const [relative, name] of aliases) {
       const fileId = getMountedFileId('bios', relative)
       assert.equal(f.mounted.getBioses('amiga').find((entry) => entry.fileId === fileId)?.fileName, name)
+      assert.equal(f.mounted.getBioses('amigacd32').find((entry) => entry.fileId === fileId)?.fileName, name)
       const response = await expectStatus(f.request(`/files/${encodeURIComponent(fileId)}`, {}, 'bob'), 200)
       assert.equal(await response.text(), name)
     }
+  })
+
+  await it('shares the A500 Kickstart with CDTV but keeps its extended ROM out of computer profiles', async (t) => {
+    const f = await fixture(t, {
+      'bios/Kickstart/amiga-os-130-cdtv-ext.rom': 'extended kickstart',
+      'bios/Kickstart/amiga-os-130.rom': 'shared kickstart',
+      'bios/Kickstart/amiga-os-205-a600.rom': 'ecs kickstart',
+    })
+    for (const [platform, name, data] of [
+      ['amiga', 'kick34005.A500', 'shared kickstart'],
+      ['amiga600', 'kick37350.A600', 'ecs kickstart'],
+      ['cdtv', 'kick34005.CDTV', 'extended kickstart'],
+    ] as const) {
+      const bios = platformMap[platform].bioses?.find((entry) => entry.name === name)
+      assert.ok(bios?.md5)
+      t.mock.property(bios, 'md5', createHash('md5').update(data).digest('hex'))
+    }
+    const status = await f.mounted.scan()
+    assert.equal(status.biosCount, 3)
+    const cdtv = f.mounted.getBioses('cdtv')
+    assert.deepEqual(cdtv.map(({ fileName }) => fileName).toSorted(), ['kick34005.A500', 'kick34005.CDTV'])
+    const computer = f.mounted.getBioses('amiga600')
+    const shared = cdtv.find(({ fileName }) => fileName === 'kick34005.A500')
+    assert.ok(computer.some(({ fileId }) => fileId === shared?.fileId))
+    assert.deepEqual(computer.map(({ fileName }) => fileName).toSorted(), ['kick34005.A500', 'kick37350.A600'])
   })
 
   await it('serves only the declared nested WHDLoad executable by opaque BIOS ID', async (t) => {
@@ -2979,14 +3093,14 @@ await describe('mounted shared library', async () => {
     zipReads.clear()
     await f.mounted.scan()
     assert.equal(zipReads.size, 0, 'unchanged archive directories are not re-read')
-    assert.deepEqual(scanned.platforms, [{ indexed: 2, platform: 'amiga', unsupported: 0 }])
+    assert.deepEqual(scanned.platforms, [{ indexed: 2, platform: 'amiga600', unsupported: 0 }])
     const grouped = await f.list('bob')
     assert.equal(grouped.pagination.total, 2)
     assert.deepEqual(
       grouped.roms.map(({ fileName }) => fileName),
       ['Sets/Signal.m3u/Bonus.zip', 'Sets/Signal.m3u/Signal.m3u'],
     )
-    const search = romListResponse.parse(await savedJson(f.request('/roms/search?platform=amiga&query=Signal')))
+    const search = romListResponse.parse(await savedJson(f.request('/roms/search?platform=amiga600&query=Signal')))
     assert.deepEqual(search.roms.map(({ id }) => id).toSorted(), grouped.roms.map(({ id }) => id).toSorted())
     const game = grouped.roms[1]
     assert.ok(game.mountedSource?.playlist)

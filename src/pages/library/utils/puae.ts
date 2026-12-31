@@ -1,14 +1,20 @@
 import { attemptAsync } from 'es-toolkit'
 import type { Nostalgist } from 'nostalgist'
 import { mountedFilePrefix, type MountedPlaylist } from '#@/constants/mounted-library.ts'
-import { amigaCD32Bioses, platformMap } from '#@/constants/platform.ts'
+import { amigaComputerBioses } from '#@/constants/platform.ts'
 import { cdnHost } from '#@/utils/isomorphic/cdn.ts'
 import { getFileMd5 } from '#@/utils/isomorphic/misc.ts'
 import { getFileUrl } from './file.ts'
 import { readPuaeBytes, readWHDArchive } from './puae-archive.ts'
 import { installPuaeControls } from './puae-controls.ts'
 import { preparePuaeFloppy, resolvePuaeImage } from './puae-image.ts'
-import { type getWHDInstall, maxWHDExecutableSize, prepareWHDHelper, puaeConfig } from './puae-media.ts'
+import {
+  getPuaeDiscProfile,
+  type getWHDInstall,
+  maxWHDExecutableSize,
+  prepareWHDHelper,
+  puaeConfig,
+} from './puae-media.ts'
 import { maxPuaeCDSize, maxPuaeHardfileSize, preparePuaeStorage } from './puae-storage.ts'
 
 interface Unpacker {
@@ -102,10 +108,10 @@ interface PuaeSource {
   rom: { fileContent: string; fileName: string }
 }
 
-async function getKickstarts(bioses: PuaeSource['bioses'], cd32: boolean) {
+async function getKickstarts(bioses: PuaeSource['bioses'], requirements = amigaComputerBioses) {
   const firmware = new Map<string, Uint8Array<ArrayBuffer>>()
-  for (const { md5, name } of platformMap.amiga.bioses || []) {
-    if (!md5 || cd32 !== amigaCD32Bioses.some((bios) => bios.name === name)) {
+  for (const { md5, name } of requirements) {
+    if (!md5) {
       continue
     }
     const bios = bioses.find(({ fileName }) => fileName === name)
@@ -148,7 +154,8 @@ export async function preparePuaeMedia(
   playlist: MountedPlaylist | boolean,
 ): Promise<PreparedPuaeMedia> {
   const image = playlist ? undefined : await resolvePuaeImage(rom.fileName, () => fetchFile(rom.fileContent), decodeLha)
-  const firmware = await getKickstarts(bioses, image?.kind === 'cd32')
+  const disc = image?.kind === 'cd' ? getPuaeDiscProfile(mountedPath) : undefined
+  const firmware = await getKickstarts(bioses, disc?.bioses)
   const sourceName = typeof playlist === 'object' ? playlist.discs[0]?.path : image?.name
   const configured = {
     ...options,
@@ -174,10 +181,9 @@ export async function preparePuaeMedia(
     const result = await prepareInstall(image.install)
     return { mount: result.mount, options: { ...configured, ...result.options } }
   }
-  const bytes =
-    image.kind === 'cd32'
-      ? await image.read(maxPuaeCDSize, 'error.amigaCD32')
-      : await image.read(maxPuaeHardfileSize, 'error.amigaHardfile')
+  const bytes = disc
+    ? await image.read(maxPuaeCDSize, disc.imageError)
+    : await image.read(maxPuaeHardfileSize, 'error.amigaHardfile')
   return await preparePuaeStorage(configured, {
     bytes,
     extension: image.extension,

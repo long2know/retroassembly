@@ -8,6 +8,7 @@ import { client } from '#@/api/client.ts'
 import type { CoreName } from '#@/constants/core.ts'
 import { isInGameSaveCandidate } from '#@/constants/in-game-save.ts'
 import { isCompatiblePlaylistState } from '#@/constants/mounted-library.ts'
+import { getPuaePreference } from '#@/constants/preference.ts'
 import type { Rom } from '#@/controllers/roms/get-roms.ts'
 import type { State } from '#@/controllers/states/get-states.ts'
 import {
@@ -119,7 +120,8 @@ export function useEmulator() {
           system_directory: '/home/web_user/retroarch/userdata/system',
         }),
       },
-      retroarchCoreConfig: preference.emulator.core[core],
+      retroarchCoreConfig:
+        core === 'puae' ? getPuaePreference(preference, rom.platform) : preference.emulator.core[core],
       rom: romObject,
       shader,
       state: !playlist && resumeState?.fileId ? getFileUrl(resumeState.fileId) : undefined,

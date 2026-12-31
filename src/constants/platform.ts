@@ -26,32 +26,75 @@ export const amigaCD32Bioses = [
   { md5: 'bb72565701b1b6faece07d68ea5da639', name: 'kick40060.CD32.ext' },
 ]
 
-// This link can be used as a reference for the map, but they may be not identical.
-// https://github.com/RetroPie/RetroPie-Setup/blob/master/platforms.cfg
-const basePlatformMap = {
-  amiga: {
-    bioses: [
-      { md5: '85ad74194e87c08904327de1a9443b7a', name: 'kick33180.A500' },
-      { md5: '82a21c1890cae844b3df741f2762d48d', name: 'kick34005.A500' },
-      { md5: 'dc10d7bdd1b6f450773dfb558477c230', name: 'kick37175.A500' },
-      { md5: 'e40a5dfb3d017ba8779faba30cbd1c8e', name: 'kick40063.A600' },
-      { md5: 'b7cc148386aa631136f510cd29e42fc3', name: 'kick39106.A1200' },
-      { md5: '646773759326fbac3b2311fd8c8793ee', name: 'kick40068.A1200' },
-      { md5: '9bdedde6a4f33555b4a270c8ca53297d', name: 'kick40068.A4000' },
-      ...amigaCD32Bioses,
-      { name: 'WHDLoad' },
-    ],
-    cores: ['puae'],
-    displayNameI18nKey: 'platform.amiga',
+const kickstart13 = { md5: '82a21c1890cae844b3df741f2762d48d', name: 'kick34005.A500' }
+
+export const amigaCDTVBioses = [kickstart13, { md5: '89da1838a24460e4b93f4f0c5d92d48d', name: 'kick34005.CDTV' }]
+
+export const amigaComputerBioses: Bios[] = [
+  { md5: '85ad74194e87c08904327de1a9443b7a', name: 'kick33180.A500' },
+  kickstart13,
+  { md5: 'dc10d7bdd1b6f450773dfb558477c230', name: 'kick37175.A500' },
+  { md5: '465646c9b6729f77eea5314d1f057951', name: 'kick37350.A600' },
+  { md5: 'e40a5dfb3d017ba8779faba30cbd1c8e', name: 'kick40063.A600' },
+  { md5: 'b7cc148386aa631136f510cd29e42fc3', name: 'kick39106.A1200' },
+  { md5: '646773759326fbac3b2311fd8c8793ee', name: 'kick40068.A1200' },
+  { md5: '9bdedde6a4f33555b4a270c8ca53297d', name: 'kick40068.A4000' },
+  { name: 'WHDLoad' },
+]
+
+export const amigaPlatformNames = ['amiga', 'amiga600', 'amiga1200', 'amigacd32', 'cdtv'] as const
+export type AmigaPlatformName = (typeof amigaPlatformNames)[number]
+
+export function isAmigaPlatform(value: unknown): value is AmigaPlatformName {
+  return amigaPlatformNames.some((name) => name === value)
+}
+
+export function isMountedOnlyPlatform(value: unknown): value is Exclude<AmigaPlatformName, 'amiga'> {
+  return value !== 'amiga' && isAmigaPlatform(value)
+}
+
+export function isUploadPlatform(value: unknown): value is PlatformName {
+  return isPlatformName(value) && !isMountedOnlyPlatform(value)
+}
+
+function amigaPlatform(name: AmigaPlatformName, releaseDate: string): BasePlatform {
+  const computer = {
+    bioses: amigaComputerBioses,
     fileExtensions: ['.adf', '.zip', '.lha'],
+    libretroName: 'Commodore - Amiga',
+  }
+  const platform: BasePlatform = {
+    ...computer,
+    cores: ['puae'],
+    displayNameI18nKey: `platform.${name}`,
     info: {
       developer: 'Commodore',
       manufacturer: 'Commodore',
-      notesI18nKey: 'platform.amigaNote',
-      releaseDate: '1985-07-23T00:00:00-04:00',
+      notesI18nKey: name === 'amigacd32' ? 'platform.amigaCD32Note' : `platform.${name}Note`,
+      releaseDate,
     },
-    libretroName: 'Commodore - Amiga',
-  },
+  }
+  if (name === 'amiga' || name === 'amigacd32') {
+    platform.bioses = [...amigaComputerBioses, ...amigaCD32Bioses]
+  }
+  if (name === 'amigacd32') {
+    platform.fileExtensions.push('.chd', '.iso')
+    platform.libretroName = 'Commodore - CD32'
+  } else if (name === 'cdtv') {
+    platform.bioses = amigaCDTVBioses
+    platform.fileExtensions = ['.chd', '.iso']
+    platform.libretroName = 'Commodore - CDTV'
+  }
+  return platform
+}
+
+// This link can be used as a reference for the map, but they may be not identical.
+// https://github.com/RetroPie/RetroPie-Setup/blob/master/platforms.cfg
+const basePlatformMap = {
+  amiga: amigaPlatform('amiga', '1985-07-23T00:00:00-04:00'),
+  amiga600: amigaPlatform('amiga600', '1992-03-01'),
+  amiga1200: amigaPlatform('amiga1200', '1992-10-21'),
+  amigacd32: amigaPlatform('amigacd32', '1993-09-17'),
   arcade: {
     bioses: [
       { name: 'bubsys.zip' },
@@ -141,6 +184,7 @@ const basePlatformMap = {
     },
     libretroName: 'Atari - Lynx',
   },
+  cdtv: amigaPlatform('cdtv', '1991-03-01'),
   channelf: {
     bioses: [
       { md5: 'da98f4bb3242ab80d76629021bb27585', name: 'sl31254.bin', required: true },
@@ -515,7 +559,13 @@ export const platformMap: Record<PlatformName, Platform> = mapValues(
   (platform: BasePlatform, name: PlatformName) => ({ name, ...platform }),
 )
 
-export const platforms = sortBy(Object.values(platformMap), ['displayNameI18nKey'])
+export function getPlatformSortKey(name: string, fallback = name) {
+  return isAmigaPlatform(name) ? `amiga-${amigaPlatformNames.indexOf(name)}` : fallback
+}
+
+export const platforms = sortBy(Object.values(platformMap), [
+  ({ name, displayNameI18nKey }) => getPlatformSortKey(name, displayNameI18nKey.slice('platform.'.length)),
+])
 
 export function isPlatformName(value: unknown): value is PlatformName {
   return typeof value === 'string' && Object.hasOwn(platformMap, value)

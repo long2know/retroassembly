@@ -1,1 +1,12 @@
-[]
+[
+  {
+    "id": "31f574fb-d06c-4973-beee-66431bd93e77",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Complete verified RetroAssembly PRs through image publication",
+    "path": ".squad/decisions/inbox/project-owner-via-copilot-complete-verified-retroassembly-prs-through-image-publication-31f574fb.md",
+    "status": "active",
+    "createdAt": "2026-12-31T18:01:17.987Z",
+    "updatedAt": "2026-12-31T18:01:17.987Z"
+  }
+]

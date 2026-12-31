@@ -1,7 +1,7 @@
 import { sortBy } from 'es-toolkit'
 import { useTranslation } from 'react-i18next'
 import { generatePath, useLocation, useMatch } from 'react-router'
-import { platformMap } from '#@/constants/platform.ts'
+import { getPlatformSortKey, platformMap } from '#@/constants/platform.ts'
 import { useGlobalLoaderData } from '#@/pages/hooks/use-global-loader-data.ts'
 import { routes } from '#@/pages/routes.ts'
 import { getPlatformIcon } from '#@/utils/client/library.ts'
@@ -28,7 +28,7 @@ export function useNavigationLinks() {
     to: getPlatformLink(platform),
   }))
 
-  const sortedPlatformLinks = sortBy(platformLinks, ['name'])
+  const sortedPlatformLinks = sortBy(platformLinks, [({ name }) => getPlatformSortKey(name)])
 
   const groups = [
     {

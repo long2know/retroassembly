@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <style>
+    .model { display: none }
+    .model:target { display: inline }
+    text { font: italic 900 34px sans-serif; text-anchor: middle; fill: white }
+  </style>
+  <defs>
+    <linearGradient id="rise" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#56ceb2"/>
+      <stop offset=".42" stop-color="#ffdb25"/>
+      <stop offset=".78" stop-color="#f34830"/>
+      <stop offset="1" stop-color="#af0b40"/>
+    </linearGradient>
+    <linearGradient id="silver" x2="1" y2=".4">
+      <stop stop-color="#8396b3"/>
+      <stop offset=".32" stop-color="#e0fffa"/>
+      <stop offset=".64" stop-color="#9ba8c4"/>
+      <stop offset="1" stop-color="#fff6e8"/>
+    </linearGradient>
+    <g id="checks" transform="translate(5 0) scale(.91)">
+      <path fill="#5360ce" d="M2 60h14l23 37H25zm20 0h14l23 37H45z"/>
+      <path fill="url(#rise)" d="M25 97 85 2h14L39 97zm20 0L105 2h14L59 97z"/>
+    </g>
+    <g id="disc">
+      <circle cx="60" cy="53" r="49" fill="url(#silver)" stroke="white" stroke-width="2"/>
+      <circle cx="60" cy="53" r="39" fill="none" stroke="white" opacity=".6"/>
+      <circle cx="60" cy="53" r="15" stroke="#fff" stroke-width="4"/>
+      <path fill="currentColor" d="M27 17a49 49 0 0 1 39-13l-4 28a21 21 0 0 0-16 5z"/>
+    </g>
+    <rect id="badge" width="114" height="39" x="3" y="78" rx="9" stroke="white" stroke-width="2"/>
+  </defs>
+  <g class="model" id="amiga600">
+    <use href="#checks"/>
+    <use href="#badge" fill="#1f5879"/>
+    <text x="60" y="110">600</text>
+  </g>
+  <g class="model" id="amiga1200">
+    <use href="#checks"/>
+    <use href="#badge" fill="#47377c"/>
+    <text x="60" y="110">1200</text>
+  </g>
+  <g class="model" id="amigacd32" color="#ed4050" fill="#931936">
+    <use href="#disc"/>
+    <use href="#badge"/>
+    <text x="60" y="110" textLength="94" lengthAdjust="spacingAndGlyphs">CD32</text>
+  </g>
+  <g class="model" id="cdtv" color="#f0ae31" fill="#222837">
+    <use href="#disc"/>
+    <use href="#badge"/>
+    <text x="60" y="110" textLength="98" lengthAdjust="spacingAndGlyphs">CDTV</text>
+  </g>
+</svg>

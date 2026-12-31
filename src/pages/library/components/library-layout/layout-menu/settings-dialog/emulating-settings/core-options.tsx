@@ -1,22 +1,30 @@
 import { Callout, Select } from '@radix-ui/themes'
 import { useTranslation } from 'react-i18next'
 import type { CoreName } from '#@/constants/core.ts'
+import type { PlatformName } from '#@/constants/platform.ts'
+import { getPuaePreference } from '#@/constants/preference.ts'
 import { usePreference } from '#@/pages/library/hooks/use-preference.ts'
 import { SettingsTitle } from '../settings-title.tsx'
 
 export function CoreOptions({
   core,
   coreOptions,
+  platform,
 }: Readonly<{
   core: CoreName
   coreOptions: { defaultOption?: string; name: string; options: string[]; title?: string }[]
+  platform: PlatformName
 }>) {
   const { t } = useTranslation()
   const { isLoading, preference, update } = usePreference()
 
-  const coreOption = preference.emulator.core[core]
+  const coreOption = core === 'puae' ? getPuaePreference(preference, platform) : preference.emulator.core[core]
 
   async function handleValueChange(name: string, value: string) {
+    if (core === 'puae') {
+      await update({ emulator: { platform: { [platform]: { puae: { ...coreOption, [name]: value } } } } })
+      return
+    }
     await update({
       emulator: {
         core: {
@@ -45,7 +53,7 @@ export function CoreOptions({
         <div className='mb-2 flex flex-col gap-4 lg:flex-row lg:flex-wrap lg:gap-6'>
           {coreOptions.map(({ defaultOption, name, options, title }) => (
             <label className='flex w-fit flex-col gap-1 lg:flex-row' key={name}>
-              <span className='text-sm'>{title || name}</span>
+              <span className='text-sm'>{name === 'puae_model' ? t('emulator.amigaModel') : title || name}</span>
 
               <div>
                 <Select.Root

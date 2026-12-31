@@ -1,6 +1,7 @@
 import { Trans, useTranslation } from 'react-i18next'
 import { useLoaderData, useLocation } from 'react-router'
 import { metadata } from '#@/constants/metadata.ts'
+import { isMountedOnlyPlatform } from '#@/constants/platform.ts'
 import { routes } from '#@/pages/routes.ts'
 import { getPlatformIcon } from '#@/utils/client/library.ts'
 import { usePlatform } from '../../hooks/use-platform.ts'
@@ -80,7 +81,7 @@ export function GameListEmpty() {
               }}
             />
           </div>
-          {favorite ? null : (
+          {favorite || isMountedOnlyPlatform(platform.name) ? null : (
             <div className='flex items-center gap-1 text-(--gray-11)'>
               <Trans
                 components={{
