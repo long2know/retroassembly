@@ -2,7 +2,7 @@
 
 This fork indexes an existing collection in place. Emulation still runs in the
 browser using upstream Nostalgist/Libretro cores. It does not run desktop
-emulators, stream video, download games/firmware, convert sources, or import
+emulators, stream gameplay, download games/firmware, convert sources, or import
 native saves.
 
 ## Runtime configuration
@@ -13,16 +13,17 @@ native saves.
 | `RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY`         | `false` | Hide uploaded games and reject new ROM uploads while mounted sources are enabled.                                                                              |
 | `RETROASSEMBLY_RUN_TIME_SHARED_ROM_DIRECTORY`        | empty   | Required absolute, existing ROM root when enabled.                                                                                                             |
 | `RETROASSEMBLY_RUN_TIME_SHARED_BIOS_DIRECTORY`       | empty   | Optional absolute, existing BIOS root.                                                                                                                         |
+| `RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY`    | empty   | Optional absolute `gamelists` root outside app data. If unset, only `esde-gamelists` directly under the configured data directory is checked.                  |
+| `RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY`        | empty   | Optional absolute `downloaded_media` root. If unset, only `/app/emulation/storage/downloaded_media` is checked.                                                |
 | `RETROASSEMBLY_RUN_TIME_SHARED_ROM_SCAN_INTERVAL`    | `300`   | Initial seconds between completed scans (`0` to `86400`); `0` is manual-only after startup. Persisted app settings take precedence after first initialization. |
 | `RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED` | `true`  | Allow provider identification and cover caching. `false` disables automatic and explicit provider requests; manual metadata/art editing still works.           |
 
-Use read-only mounts for both sources. Writable data and storage roots retain
-their upstream runtime settings and must be disjoint from each source, including
+Use read-only mounts for explicit sources. Writable data and storage roots retain
+their upstream runtime settings and must be disjoint from each explicit source, including
 canonical/symlink-resolved paths. Explicit missing, unreadable, overlapping, or
 invalid roots fail startup before database migrations/storage creation. Sources
 are never created, renamed, chmodded, chowned, or written by the application.
-Leave native saves/storage unmounted unless separately implementing their format
-and ownership contracts.
+Never configure native saves or mixed emulator storage as a scan root.
 
 The scanner recognizes existing upstream platforms case-insensitively, with
 ES-DE aliases including `mastersystem` → `sms`, `megadrive`/`md` → `genesis`,
@@ -38,6 +39,84 @@ directory symlinks. Reads reject traversal, encoded escapes, and symlink escapes
 and use opaque source IDs rather than accepting host paths.
 Game links carry an opaque `rom_id` query parameter so identical relative names
 in different aliased system directories cannot select the wrong game.
+
+### ES-DE gamelists and media
+
+On Linux/Node, keep `/app/data`, `/app/roms` and `/app/bios` unchanged. Add
+one read-only `Emulation` bind at `/app/emulation` for media. A gamelist
+copy in existing app data needs no additional bind or environment variable.
+See the [four-bind Compose example](../deploy/README.md#optional-es-de-sources).
+These sources never add games: only the ROM scanner does that. They work for
+**every mounted platform**, not uploads or Workers.
+
+When mounted libraries are enabled, Node checks two independent locations at startup:
+
+- `${RETROASSEMBLY_RUN_TIME_DATA_DIRECTORY}/esde-gamelists/<system>/gamelist.xml`
+  (normally `/app/data/esde-gamelists/<system>/gamelist.xml` in Docker).
+  Only this implicit direct child may be inside writable app data. The
+  application treats it as read-only and does not serve the XML.
+- `/app/emulation/storage/downloaded_media`. No sibling directories under
+  the Emulation bind are searched.
+
+Each explicit source takes precedence over its corresponding default and
+must pass full startup validation. A missing, unreadable, linked or otherwise
+unsafe default is ignored. Neither default directory is created, and neither
+may overlap managed storage. The app-data root itself must still exist.
+Restart after adding a previously absent source.
+
+For example, a ROM and matching files might look like this:
+
+```text
+/app/roms/amiga600/Flight/Beacon (1989)[cr Group].adz
+/app/data/esde-gamelists/amiga600/gamelist.xml
+/app/emulation/storage/downloaded_media/amiga600/covers/Flight/Beacon (1989)[cr Group].png
+/app/emulation/storage/downloaded_media/amiga600/videos/Flight/Beacon (1989)[cr Group].mp4
+/app/emulation/storage/downloaded_media/amiga600/manuals/Flight/Beacon (1989)[cr Group].pdf
+```
+
+```xml
+<gameList>
+  <game>
+    <path>./Flight/Beacon (1989)[cr Group].zip</path>
+    <name>Beacon</name>
+    <desc>Follow the light &amp; land safely.</desc>
+    <releasedate>19890101T000000</releasedate>
+    <developer>Signal Lab</developer><publisher>Example Studio</publisher>
+    <genre>Action</genre><players>1-2</players>
+  </game>
+</gameList>
+```
+
+- Match the original system folder, case, subfolders, punctuation and tags.
+  `amiga600` is not `amiga1200`; `nes` is not `famicom`. A relative XML path
+  may start with `./`. An exact path wins. If a ROM was converted, a unique
+  stem on **both** sides can match a different recognized extension (e.g.
+  ZIP ↔ ADZ, HDZ or CHD). No fuzzy title searches or flattening. For
+  `Orbit.m3u/Orbit.m3u`, a real or inferred set can also use `./Orbit.m3u`
+  with `covers/Orbit.png` or `covers/Orbit.m3u.png`. Grouped disks are skipped.
+- One UTF-8 `gamelist.xml` per system, up to 32 MiB, 100,000 games and 16
+  levels. Only name, description, release date, developer, publisher, genre
+  and player count (maximum for ranges) fill missing fields. The parser
+  ignores ES-DE's `alternativeEmulator`, rating, favorites, play history,
+  other private activity and XML media paths. It rejects DTDs and custom
+  entities. Malformed documents do not partially import.
+- Media filenames omit the ROM extension. Images are JPEG, PNG or WebP in
+  `covers`, `3dboxes`, `miximages` or `screenshots`, in that cover fallback
+  order. `videos` accepts MP4/WebM; `manuals` accepts PDF. Files must match
+  their signatures. Browser codec and PDF support still apply. Duplicate or
+  ambiguous matches, links, unsafe paths and unreadable sidecars are skipped.
+  The server only offers indexed media for a visible game to signed-in users.
+
+Startup, periodic scans and **Settings → ROM / Metadata → Scan ROM folders**
+reconcile these local sources, even for unchanged ROMs and with provider
+network access disabled. Refresh the page after scanning. **Refresh metadata**
+and **Retry missing covers** remain separate provider jobs. Provider fields
+and cached artwork take priority. Explicit matches, manual edits and clears,
+including removed covers, are respected. Editing one field doesn't copy
+the others into manual metadata. ES-DE media is not copied into storage or
+managed as an uploaded attachment. Removing a sidecar and rescanning, or
+removing a mount and its variable and restarting, removes only that fallback.
+An unavailable ES-DE tree during a scan does not mark ROMs unavailable.
 
 <a id="commodore-amiga-experimental"></a>
 
@@ -288,8 +367,12 @@ Authenticated API endpoints (prefix these paths with `BASE_URL` on subpath deplo
 - `DELETE /api/v1/roms/:id` and `DELETE /api/v1/roms?ids=…`: delete editable
   uploads only. A visible mounted ROM returns `403`, and the entire batch is
   rejected before any ROM or launch record is deleted.
-- `GET /api/v1/files/:encodedFileId`: authorized ROM, BIOS, art, or private state
-  bytes; encode the complete opaque file ID as one URL component.
+- `GET /api/v1/files/:encodedFileId`: authorized ROM, BIOS, art, ES-DE media or
+  private state bytes; encode the complete opaque file ID as one URL component.
+  `mountedSource.esde.media` entries have `kind` and `fileId`; the latter is
+  bound to the ROM and media revisions. GET/HEAD support single byte ranges
+  for local ES-DE files; changed files require a rescan. No public storage
+  redirect, XML URL or user-supplied filesystem path is used for these files.
 - `GET /api/v1/mounted-library`: scan status, errors, BIOS warnings, persisted
   `settings: { automaticMetadata, scanIntervalSeconds }`, `networkAllowed`,
   effective `automaticMetadataEnabled`, `platforms: [{ platform, indexed,
@@ -557,7 +640,7 @@ cover or full match do not use the old browser cover fallbacks.
 Cached covers persist below `storage/metadata/`; manually supplied art below
 `storage/attachments/`. Source folders receive no index, image or digest sidecars.
 
-Cover URLs use only the Libretro thumbnail origin and pinned mirrors, never an
+Provider cover URLs use only the Libretro thumbnail origin and pinned mirrors, never an
 arbitrary host or file URL. Server-side cover caching rejects redirects,
 invalid image signatures or content types, and images larger than 10 MiB.
 No media or index sidecars are created beside ROMs/BIOS.

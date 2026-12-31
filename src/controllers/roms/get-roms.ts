@@ -3,6 +3,7 @@ import { getContext } from 'hono/context-storage'
 import type { PlatformName } from '#@/constants/platform.ts'
 import { favoriteTable, romTable, statusEnum } from '#@/databases/schema.ts'
 import { getUngroupedRomCondition, getVisibleRomCondition } from '#@/utils/server/rom-access.ts'
+import { getDisplayedRomFields } from '#@/utils/server/rom-fields.ts'
 
 type GetRomsReturning = Awaited<ReturnType<typeof getRoms>>
 export type Roms = GetRomsReturning['roms']
@@ -47,6 +48,7 @@ export async function getRoms({
   const { currentUser, db, preference } = getContext().var
 
   const { library } = db
+  const fields = getDisplayedRomFields()
 
   const conditions = [getVisibleRomCondition()]
   if (id) {
@@ -59,8 +61,8 @@ export async function getRoms({
     if (gameFilter) {
       const title =
         platform === 'arcade'
-          ? sql`coalesce(nullif(${romTable.gameName}, ''), json_extract(${romTable.rawGameMetadata}, '$.libretro.name'))`
-          : romTable.gameName
+          ? sql`coalesce(nullif(${fields.gameName}, ''), json_extract(${romTable.rawGameMetadata}, '$.libretro.name'))`
+          : fields.gameName
       const pattern =
         /\P{ASCII}/u.test(gameFilter) && !gameFilter.includes('\0') ? getLiteralCaseInsensitiveGlob(gameFilter) : ''
       const needle = gameFilter.toLowerCase()
@@ -81,7 +83,7 @@ export async function getRoms({
   const columnMap = {
     added: romTable.createdAt,
     name: sql`LOWER(${romTable.fileName})`,
-    released: romTable.gameReleaseDate,
+    released: fields.gameReleaseDate,
   }
   const column = columnMap[orderBy]
   const columns = [sql`${column} IS NULL`, direction === 'desc' ? desc(column) : column]
@@ -97,7 +99,7 @@ export async function getRoms({
   const baseQuery = library
     .select({
       isFavorite: sql<boolean>`CASE WHEN ${favoriteTable.id} IS NOT NULL THEN 1 ELSE 0 END`,
-      rom: romTable,
+      rom: fields,
     })
     .from(romTable)
     .leftJoin(favoriteTable, favoriteJoinCondition)

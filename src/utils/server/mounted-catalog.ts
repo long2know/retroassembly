@@ -119,9 +119,9 @@ async function loadCatalog(platform: MountedCatalogPlatform) {
   const bytes = await readMountedProviderBytes(response, maxCatalogSize, 'Libretro catalog')
 
   const { dataDirectory } = getDirectories()
-  await getMountedLibrary()?.assertWritableDirectory(dataDirectory)
-  // The parser requires a filename. Stage it in app data, outside mounted or served files.
+  // Check the actual staging path: app data may also contain the read-only gamelists directory.
   const filename = path.join(dataDirectory, `.libretro-catalog-${randomUUID()}.rdb`)
+  await getMountedLibrary()?.assertWritableDirectory(filename)
   const file = await open(filename, 'wx', 0o600)
   try {
     try {

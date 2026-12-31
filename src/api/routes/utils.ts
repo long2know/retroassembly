@@ -1,3 +1,5 @@
+import type { MountedReadResult } from '#@/utils/server/mounted-library-runtime.ts'
+
 const mimeTypes: Record<string, string> = {
   '.avi': 'video/x-msvideo',
   '.gif': 'image/gif',
@@ -22,7 +24,7 @@ function getContentType(fileId: string) {
 }
 
 export function createFileResponse(
-  object: { body: BodyInit; httpEtag: string; size: number } | R2ObjectBody,
+  object: { body: BodyInit; httpEtag: string; size: number } | R2ObjectBody | MountedReadResult,
   fileId?: string,
   head = false,
 ) {
@@ -48,6 +50,21 @@ export function createFileResponse(
   }
   headers.set('ETag', object.httpEtag)
   headers.set('Cache-Control', 'private, no-store')
+  if ('mediaRange' in object && object.mediaRange) {
+    headers.set('Accept-Ranges', 'bytes')
+    headers.set('Cross-Origin-Resource-Policy', 'same-origin')
+    if (object.mediaRange === 'unsatisfiable') {
+      headers.set('Content-Range', `bytes */${object.size}`)
+      headers.set('Content-Length', '0')
+      return new Response(null, { headers, status: 416 })
+    }
+    if (object.mediaRange !== 'full') {
+      const { start, end } = object.mediaRange
+      headers.set('Content-Range', `bytes ${start}-${end}/${object.size}`)
+      headers.set('Content-Length', `${end - start + 1}`)
+      return new Response(head ? null : object.body, { headers, status: 206 })
+    }
+  }
   if ('range' in object && object.range && 'offset' in object.range && 'end' in object.range) {
     const contentRange = `bytes ${object.range.offset}-${object.range.end ?? object.size - 1}/${object.size}`
     headers.set('Content-Range', contentRange)

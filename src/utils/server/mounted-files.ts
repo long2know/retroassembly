@@ -13,6 +13,8 @@ export interface MountedRoot {
 
 export interface MountedConfiguration {
   bios?: MountedRoot
+  esdeGamelists?: MountedRoot
+  esdeMedia?: MountedRoot
   metadataEnabled: boolean
   roms: MountedRoot
   scanInterval: number
@@ -133,8 +135,44 @@ export async function getMountedConfiguration(): Promise<MountedConfiguration | 
   if (bios && (isContainedPath(roms.directory, bios.directory) || isContainedPath(bios.directory, roms.directory))) {
     throw new Error('Mounted ROM and BIOS directories must be disjoint')
   }
+  const sources = bios ? [roms, bios] : [roms]
+  async function esdeRoot(directory: string, writable = writableDirectories) {
+    const root = await validateMountedRoot(directory, writable)
+    if (root.directory !== path.resolve(directory)) {
+      throw new Error('Symbolic links are not allowed in ES-DE source directories')
+    }
+    for (const source of sources) {
+      if (
+        source.identity === root.identity ||
+        isContainedPath(source.directory, root.directory) ||
+        isContainedPath(root.directory, source.directory)
+      ) {
+        throw new Error('Mounted ROM, BIOS and ES-DE directories must be disjoint')
+      }
+    }
+    sources.push(root)
+    return root
+  }
+  async function conventionalRoot(directory: string, writable = writableDirectories) {
+    try {
+      return await esdeRoot(directory, writable)
+    } catch {
+      // An absent or unsafe conventional child is not an explicitly configured source.
+    }
+  }
+  const gamelists = env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY
+  const media = env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY
+  // Only this exact non-symlink child may be inside app data, never inside managed storage.
+  const esdeGamelists = gamelists
+    ? await esdeRoot(gamelists)
+    : await conventionalRoot(path.resolve(dataDirectory, 'esde-gamelists'), [storageDirectory])
+  const esdeMedia = media
+    ? await esdeRoot(media)
+    : await conventionalRoot(path.resolve('/app/emulation', 'storage/downloaded_media'))
   return {
     bios,
+    esdeGamelists,
+    esdeMedia,
     metadataEnabled: env.RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED === 'true',
     roms,
     scanInterval,
@@ -198,8 +236,13 @@ export async function getMountedFileInfo(root: MountedRoot, relative: string) {
   return { revision, size }
 }
 
-export function createMountedFileStream(handle: FileHandle, signal?: AbortSignal) {
+export function createMountedFileStream(
+  handle: FileHandle,
+  signal?: AbortSignal,
+  range?: { start: number; end: number },
+) {
   let cancelled = false
+  let offset = range?.start ?? 0
   let closing: Promise<void> | undefined
   let onAbort: (() => void) | undefined
 
@@ -222,14 +265,17 @@ export function createMountedFileStream(handle: FileHandle, signal?: AbortSignal
         return
       }
       try {
-        const buffer = new Uint8Array(64 * 1024)
-        const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, null)
+        const length = range ? Math.min(range.end - offset + 1, 64 * 1024) : 64 * 1024
+        const buffer = new Uint8Array(length)
+        const { bytesRead } = await handle.read(buffer, 0, length, range ? offset : null)
         if (cancelled) {
           return
         }
         if (bytesRead) {
+          offset += bytesRead
           controller.enqueue(buffer.subarray(0, bytesRead))
-        } else {
+        }
+        if (!bytesRead || (range && offset > range.end)) {
           await close()
           if (!cancelled) {
             controller.close()
@@ -266,14 +312,18 @@ export function createMountedFileStream(handle: FileHandle, signal?: AbortSignal
   })
 }
 
-export async function* walkMountedFiles(root: MountedRoot, relative = '', systemsOnly = false): AsyncGenerator<string> {
+export async function listMountedDirectory(root: MountedRoot, relative: string) {
   await assertMountedRootAvailable(root)
   const directory = relative ? await getMountedPath(root, relative) : root.directory
   const info = await stat(directory)
   if (!hasDirectoryPermissions(info.mode)) {
     throw new Error(`Unreadable mounted directory: ${relative}`)
   }
-  const files = await readdir(directory, { withFileTypes: true })
+  return await readdir(directory, { withFileTypes: true })
+}
+
+export async function* walkMountedFiles(root: MountedRoot, relative = '', systemsOnly = false): AsyncGenerator<string> {
+  const files = await listMountedDirectory(root, relative)
   const entries = files.toSorted((first, second) => first.name.localeCompare(second.name, 'en'))
   for (const entry of entries) {
     if (entry.isSymbolicLink()) {

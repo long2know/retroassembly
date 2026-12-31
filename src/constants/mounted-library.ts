@@ -121,6 +121,28 @@ export const mountedMetadataFields = [
 
 export type MountedMetadataField = (typeof mountedMetadataFields)[number]
 
+export const esdeMediaKinds = ['covers', '3dboxes', 'miximages', 'screenshots', 'videos', 'manuals'] as const
+
+export interface EsdeMedia {
+  kind: (typeof esdeMediaKinds)[number]
+  fileId: string
+}
+
+export interface EsdeMetadata {
+  gameDescription?: string
+  gameDeveloper?: string
+  gameGenres?: string
+  gameName?: string
+  gamePlayers?: number
+  gamePublisher?: string
+  gameReleaseDate?: number
+}
+
+export interface EsdeSource {
+  media?: EsdeMedia[]
+  metadata?: EsdeMetadata
+}
+
 export interface MountedMatchCandidate {
   id: string
   name: string
@@ -154,6 +176,7 @@ export interface MountedSource extends MountedMediaFile {
   artworkMatch?: MountedArtworkMatch
   artworkTarget?: string
   catalogMatch?: MountedArtworkMatch & { id?: string }
+  esde?: EsdeSource
   groupedBy?: string
   manualMetadataFields?: MountedMetadataField[]
   identification?: MountedIdentification
@@ -168,6 +191,7 @@ export function getMountedManualMetadataFields(source: MountedSource) {
 }
 
 export const mountedFilePrefix = 'mounted/'
+export const esdeFilePrefix = 'mounted/esde/'
 export const mountedPlaylistMaxBytes = 64 * 1024
 export const mountedRevisionPattern = /^[a-f0-9]{64}$/u
 

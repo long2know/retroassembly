@@ -28,6 +28,7 @@ import { z } from 'zod'
 import { app as api } from '#@/api/app.ts'
 import { inGameSaveAccountHeader, inGameSaveSize } from '#@/constants/in-game-save.ts'
 import {
+  esdeMediaKinds,
   getMountedFormat,
   mountedPlaylistMaxBytes,
   resolveMountedPlatform,
@@ -91,6 +92,9 @@ const romResponse = z.object({
     .object({
       artwork: z.string().optional(),
       available: z.boolean(),
+      esde: z
+        .object({ media: z.array(z.object({ fileId: z.string(), kind: z.enum(esdeMediaKinds) })).optional() })
+        .optional(),
       metadata: z.string(),
       metadataError: z.string().optional(),
       path: z.string(),
@@ -126,6 +130,9 @@ function createFixtureApp(library: ReturnType<typeof createDrizzle>['library']) 
     c.json(await getRomPlayback(await requireRom(c.req.param('id')))),
   )
   app.get('/api/v1/fixture/favorites', async (c) => c.json(await getRoms({ favorite: true })))
+  app.get('/api/v1/fixture/amiga', async (c) =>
+    c.json(await getRoms({ gameFilter: c.req.query('filter'), orderBy: 'released', platform: 'amiga' })),
+  )
   app.route('', api)
   return app
 }
@@ -238,8 +245,19 @@ async function sourceSnapshot(root: string, relative = '') {
   return result
 }
 
-async function fixture(t: TestContext, files: Record<string, string | Uint8Array> = defaultFiles) {
+async function fixture(
+  t: TestContext,
+  files: Record<string, string | Uint8Array> = defaultFiles,
+  esde: { gamelists?: boolean; media?: boolean } = {},
+) {
   const root = path.resolve('tests/.mounted-library-fixtures', randomUUID())
+  const { resolve } = path
+  t.mock.method(path, 'resolve', (...segments: string[]) => {
+    const absolute = resolve(...segments)
+    return absolute === '/app/emulation/storage/downloaded_media'
+      ? path.join(root, 'emulation/storage/downloaded_media')
+      : absolute
+  })
   const connections: ReturnType<typeof createDrizzle>['library'][] = []
   t.after(async () => {
     setMountedLibrary(undefined)
@@ -262,6 +280,8 @@ async function fixture(t: TestContext, files: Record<string, string | Uint8Array
     ...process.env,
     RETROASSEMBLY_RUN_TIME_DATA_DIRECTORY: data,
     RETROASSEMBLY_RUN_TIME_ENABLE_SHARED_ROM_LIBRARY: 'true',
+    RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY: esde.gamelists ? path.join(root, 'gamelists') : '',
+    RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY: esde.media ? path.join(root, 'downloaded_media') : '',
     RETROASSEMBLY_RUN_TIME_MSLEUTH_FALLBACK_HOST: '',
     RETROASSEMBLY_RUN_TIME_MSLEUTH_HOST: 'https://metadata.fixture.invalid/',
     RETROASSEMBLY_RUN_TIME_OIDC_CLIENT_ID: '',
@@ -412,6 +432,630 @@ async function finishMetadataJob(mounted: ReturnType<typeof createMountedLibrary
   }
   assert.fail('Mounted metadata job did not finish')
 }
+
+const displayedMetadata = z.object({
+  gameDescription: z.string().nullable(),
+  gameDeveloper: z.string().nullable(),
+  gameGenres: z.string().nullable(),
+  gameName: z.string().nullable(),
+  gamePlayers: z.number().nullable(),
+  gamePublisher: z.string().nullable(),
+  gameReleaseDate: z.string().nullable(),
+})
+
+function gamelist(...entries: string[]) {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gameList>${entries.join('\n')}</gameList>`
+}
+
+function game(path: string, name: string) {
+  return `<game><path>${path}</path><name>${name}</name></game>`
+}
+
+await describe('optional ES-DE sources', async () => {
+  await it('resolves same-name titles and covers by original folder across all mounted platforms and aliases', async (t) => {
+    const systems = [...Object.keys(platformMap), 'mame', 'fbneo', 'md', 'ps1']
+    const files: Record<string, string | Uint8Array> = {}
+    const cover = syntheticCover()
+    const media = 'emulation/storage/downloaded_media'
+    for (const system of systems) {
+      const platform = resolveMountedPlatform(system)
+      assert.ok(platform)
+      const extensions = platformMap[platform].fileExtensions
+      const file = `Shelf/Signal${extensions.includes('.zip') ? '.zip' : extensions[0]}`
+      files[`roms/${system}/${file}`] = system
+      files[`data/esde-gamelists/${system}/gamelist.xml`] = gamelist(game(`./${file}`, `Signal for ${system}`))
+      files[`${media}/${system}/covers/Shelf/Signal.png`] = Buffer.concat([cover, Buffer.from(system)])
+    }
+    const f = await fixture(t, files)
+    const { roms } = await f.list()
+    const bySystem = new Map(roms.map((rom) => [rom.mountedSource?.path.split('/')[0], rom]))
+    assert.equal(roms.length, systems.length)
+    for (const system of systems) {
+      const rom = bySystem.get(system)
+      assert.equal(rom?.gameName, `Signal for ${system}`, system)
+      assert.equal(rom?.platform, resolveMountedPlatform(system), system)
+      const id = rom?.mountedSource?.esde?.media?.find(({ kind }) => kind === 'covers')?.fileId
+      assert.ok(id, system)
+      const response = await expectStatus(f.request(`/files/${encodeURIComponent(id)}`), 200)
+      assert.deepEqual(
+        Buffer.from(await response.arrayBuffer()),
+        files[`${media}/${system}/covers/Shelf/Signal.png`],
+        system,
+      )
+    }
+  })
+
+  await it('uses only the conventional Emulation media child, unless an explicit directory wins', async (t) => {
+    const cover = syntheticCover()
+    const f = await fixture(t, {
+      'downloaded_media/nes/covers/One.png': syntheticCover(2),
+      'emulation/downloaded_media/nes/miximages/One.png': cover,
+      'emulation/gamelists/nes/gamelist.xml': gamelist(game('One.nes', 'Ignored')),
+      'emulation/roms/nes/Other.nes': 'not the configured ROM root',
+      'emulation/storage/downloaded_media/nes/covers/One.png': cover,
+      'emulation/storage/saves/nes/screenshots/One.png': cover,
+      'roms/nes/One.nes': 'mounted ROM',
+    })
+    const conventional = path.join(f.root, 'emulation/storage/downloaded_media')
+    assert.equal(f.configuration.esdeMedia?.directory, conventional)
+    assert.equal(f.configuration.esdeGamelists, undefined)
+    await assert.rejects(stat(path.join(f.data, 'esde-gamelists')), { code: 'ENOENT' })
+    assert.equal(f.configuration.roms.directory, f.roms)
+    assert.equal(f.configuration.bios?.directory, f.bios)
+    const { roms } = await f.list()
+    assert.equal(roms.length, 1)
+    assert.equal(roms[0].gameName, null)
+    const media = roms[0].mountedSource?.esde?.media
+    assert.ok(media)
+    assert.deepEqual(
+      media.map((item) => item.kind),
+      ['covers'],
+    )
+    const response = await expectStatus(f.request(`/files/${encodeURIComponent(media[0].fileId)}`), 200)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), cover)
+
+    const explicit = path.join(f.root, 'downloaded_media')
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = explicit
+    const configured = await getMountedConfiguration()
+    assert.equal(configured?.esdeMedia?.directory, explicit)
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = path.join(f.root, 'missing')
+    await assert.rejects(getMountedConfiguration(), { code: 'ENOENT' })
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = ''
+
+    async function expectNoMedia() {
+      const configuration = await getMountedConfiguration()
+      assert.equal(configuration?.roms.directory, f.roms)
+      assert.equal(configuration?.esdeMedia, undefined)
+    }
+    const offline = path.join(f.root, 'offline')
+    await rename(conventional, offline)
+    await expectNoMedia()
+    await symlink(offline, conventional)
+    await expectNoMedia()
+    await rm(conventional)
+    await rename(offline, conventional)
+    process.env.RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY = conventional
+    await expectNoMedia()
+  })
+
+  await it('uses a copied app-data gamelist with the Emulation bind, without serving XML or blocking catalog and storage writes', async (t) => {
+    const f = await fixture(t, {
+      'data/esde-gamelists/atari7800/gamelist.xml': gamelist(game('./Signal.a78', 'Copper beacon')),
+      'emulation/storage/downloaded_media/atari7800/covers/Signal.png': syntheticCover(),
+      'roms/atari7800/Signal.a78': 'mounted cartridge',
+    })
+    const root = path.join(f.data, 'esde-gamelists')
+    assert.equal(f.configuration.esdeGamelists?.directory, root)
+    const before = await sourceSnapshot(root)
+    const {
+      roms: [rom],
+    } = await f.list()
+    assert.equal(rom.gameName, 'Copper beacon')
+    assert.equal(rom.mountedSource?.esde?.media?.[0].kind, 'covers')
+    const search = romListResponse.parse(await savedJson(f.request('/roms/search?query=beacon')))
+    assert.equal(search.roms[0].id, rom.id)
+    const relative = 'atari7800/gamelist.xml'
+    await expectStatus(f.request(`/files/${encodeURIComponent(`esde-gamelists/${relative}`)}`), 404)
+    await assert.rejects(createFilesystemStorage(root).delete(relative), /overlaps/u)
+    await assert.rejects(
+      createFilesystemStorage(f.data).put(`esde-gamelists/${relative}`, new Blob(['changed'])),
+      /overlaps/u,
+    )
+    const storage = createFilesystemStorage(f.storage)
+    await storage.put('attachments/example', new Blob(['stored']))
+    assert.equal(await readFile(path.join(f.storage, 'attachments/example'), 'utf8'), 'stored')
+
+    const mounted = enableFixtureMetadata(f)
+    await mounted.scan()
+    const provider = t.mock.method(globalThis, 'fetch', () =>
+      Promise.resolve(
+        new Response(syntheticCatalog('atari7800'), { headers: { 'Content-Type': 'application/octet-stream' } }),
+      ),
+    )
+    const matches = await savedJson(f.request(`/roms/${rom.id}/match?query=copper`))
+    const { candidates } = z.object({ candidates: z.array(z.object({ name: z.string() })) }).parse(matches)
+    assert.ok(candidates.some((entry) => entry.name.startsWith('Copper Circuit')))
+    assert.equal(provider.mock.callCount(), 1)
+    const entries = await readdir(f.data)
+    assert.ok(!entries.some((entry) => entry.endsWith('.rdb')))
+    assert.deepEqual(await sourceSnapshot(root), before)
+  })
+
+  await it('limits the data exception to the implicit non-linked gamelist child outside managed storage', async (t) => {
+    const f = await fixture(t, {
+      'data/esde-gamelists/nes/gamelist.xml': gamelist(game('One.nes', 'Local')),
+      'gamelists/nes/gamelist.xml': gamelist(game('One.nes', 'Explicit')),
+      'roms/nes/One.nes': 'mounted ROM',
+    })
+    const root = path.join(f.data, 'esde-gamelists')
+    const explicit = path.join(f.root, 'gamelists')
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY = explicit
+    const configured = await getMountedConfiguration()
+    assert.equal(configured?.esdeGamelists?.directory, explicit)
+    for (const directory of [root, f.data, f.storage]) {
+      process.env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY = directory
+      await assert.rejects(getMountedConfiguration(), /overlaps/u)
+    }
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY = ''
+    for (const directory of [root, f.data, path.join(root, 'files')]) {
+      process.env.RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY = directory
+      const blocked = await getMountedConfiguration()
+      assert.ok(blocked)
+      assert.equal(blocked.esdeGamelists, undefined)
+    }
+    process.env.RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY = f.storage
+    await rename(root, path.join(f.data, 'other'))
+    await symlink(explicit, root)
+    const linked = await getMountedConfiguration()
+    assert.ok(linked)
+    assert.equal(linked.esdeGamelists, undefined)
+  })
+
+  await it('projects only seven public fields offline, filters before pagination and preserves deliberate edits', async (t) => {
+    const network = t.mock.method(globalThis, 'fetch', () => assert.fail('Local scans must be offline'))
+    const stem = 'Airborne Ranger (1988)(MicroProse)[cr ESI][t +3 Tristar]'
+    const xml = gamelist(
+      `<game id="7"><path>./${stem}.zip</path><name>Airborne Ranger</name>
+      <desc>Multiline &amp; text\n<![CDATA[Second <line>]]> &#x2605;</desc><releasedate>19890101T000000</releasedate>
+      <developer>MicroProse</developer><publisher>Studio</publisher><genre>Action</genre><players>1-2</players>
+      <favorite>true</favorite><playcount>32</playcount><lastplayed>PRIVATE</lastplayed><rating>0.9</rating>
+      <image>https://private.invalid/art.png</image><video>file:///PRIVATE</video></game>`,
+      game('./not-present.zip', 'Not a game'),
+    )
+    const f = await fixture(
+      t,
+      {
+        'gamelists/amiga600/gamelist.xml': xml,
+        'roms/amiga600/A.adf': 'unmatched',
+        [`roms/amiga600/${stem}.ADZ`]: 'converted',
+      },
+      { gamelists: true },
+    )
+    const before = await sourceSnapshot(path.join(f.root, 'gamelists'))
+    const result = romListResponse.parse(await savedJson(f.request('/fixture/amiga')))
+    assert.equal(result.pagination.total, 2)
+    const [rom] = result.roms
+    assert.equal(rom.gameName, 'Airborne Ranger')
+    assert.equal(rom.mountedSource?.metadata, 'disabled')
+    assert.equal(rom.mountedSource?.esde?.media, undefined)
+    const url = `/roms/${rom.id}`
+    const expected = {
+      gameDescription: 'Multiline & text\nSecond <line> ★',
+      gameDeveloper: 'MicroProse',
+      gameGenres: 'Action',
+      gameName: 'Airborne Ranger',
+      gamePlayers: 2,
+      gamePublisher: 'Studio',
+      gameReleaseDate: '1989-01-01T00:00:00.000Z',
+    }
+    const detail = await savedJson(f.request(url, {}, 'bob'))
+    assert.deepEqual(displayedMetadata.parse(detail), expected)
+    assert.doesNotMatch(JSON.stringify(detail), /PRIVATE|private\.invalid|playcount|lastplayed/u)
+    assert.equal(Boolean(romResponse.parse(detail).isFavorite), false)
+    assert.deepEqual(await f.library.select().from(launchRecordTable), [])
+    function stored() {
+      return f.library.select().from(romTable).where(eq(romTable.id, rom.id)).get()
+    }
+    const original = stored()
+    assert.equal(original?.gameName, null)
+    assert.equal(original?.gameRating, null)
+    assert.equal(original?.rawGameMetadata, null)
+    await f.mounted.scan()
+    assert.deepEqual(stored(), original)
+    assert.deepEqual(await sourceSnapshot(path.join(f.root, 'gamelists')), before)
+
+    const body = new FormData()
+    for (const [field, value] of Object.entries(expected)) {
+      body.set(field, field === 'gameReleaseDate' ? '01/01/1989' : String(value))
+    }
+    body.set('gamePublisher', '')
+    body.set('gameDeveloper', 'Hand-edited studio')
+    const edited = await savedJson(f.request(url, { body, method: 'PATCH' }))
+    assert.deepEqual(displayedMetadata.parse(edited), {
+      ...expected,
+      gameDeveloper: 'Hand-edited studio',
+      gamePublisher: null,
+    })
+    assert.deepEqual(stored()?.mountedSource?.manualMetadataFields, ['gameDeveloper', 'gamePublisher'])
+    assert.equal(stored()?.gameDescription, null)
+    await writeFixture(
+      f.root,
+      'gamelists/amiga600/gamelist.xml',
+      xml.replace('Airborne Ranger</name>', 'New Local Title</name>'),
+    )
+    await f.mounted.scan()
+    for (const query of ['/fixture/amiga?filter=LOCAL', '/roms/search?query=Local']) {
+      const { roms } = romListResponse.parse(await savedJson(f.request(query)))
+      assert.deepEqual(
+        roms.map((item) => item.gameName),
+        ['New Local Title'],
+      )
+    }
+    const updated = displayedMetadata.parse(await savedJson(f.request(url)))
+    assert.equal(updated.gameDeveloper, 'Hand-edited studio')
+    assert.equal(updated.gamePublisher, null)
+    await rm(path.join(f.root, 'gamelists/amiga600/gamelist.xml'))
+    await f.mounted.scan()
+    const removed = displayedMetadata.parse(await savedJson(f.request(url)))
+    assert.equal(removed.gameName, null)
+    assert.equal(removed.gameDescription, null)
+    assert.equal(removed.gameDeveloper, 'Hand-edited studio')
+    assert.equal(network.mock.callCount(), 0)
+  })
+
+  await it('keeps provider results, confirmed matches, manual cover removals and attachments separate from both mounts', async (t) => {
+    const xml = gamelist(`<game><path>./One.nes</path><name>Local title</name><desc>Local notes</desc>
+      <publisher>Local publisher</publisher><developer>Local studio</developer></game>`)
+    const f = await fixture(
+      t,
+      {
+        'downloaded_media/nes/covers/One.png': syntheticCover(1),
+        'gamelists/nes/gamelist.xml': xml,
+        'roms/nes/One.nes': 'game',
+      },
+      { gamelists: true, media: true },
+    )
+    const {
+      roms: [local],
+    } = await f.list()
+    assert.equal(local.gameName, 'Local title')
+    const id = local.mountedSource?.esde?.media?.[0].fileId
+    assert.ok(id)
+    const url = `/roms/${local.id}`
+    const mounted = enableFixtureMetadata(f)
+    await mounted.scan()
+    let provider = 'Provider title'
+    t.mock.method(globalThis, 'fetch', (input) => {
+      if (getFetchUrl(input).origin === 'https://metadata.fixture.invalid') {
+        return Promise.resolve(Response.json([{ launchbox: { developer: 'Provider studio', name: provider } }]))
+      }
+      return Promise.resolve(new Response(syntheticCover(2), { headers: { 'Content-Type': 'image/png' } }))
+    })
+    mounted.refreshMetadata()
+    const status = await finishMetadataJob(mounted)
+    assert.equal(status.metadata.errors, 0)
+    const refreshed = await savedJson(f.request(url))
+    assert.equal(displayedMetadata.parse(refreshed).gameDescription, 'Local notes')
+    assert.equal(displayedMetadata.parse(refreshed).gameDeveloper, 'Provider studio')
+    assert.equal(displayedMetadata.parse(refreshed).gameName, provider)
+    assert.match(romResponse.parse(refreshed).gameBoxartFileIds || '', /^metadata\//u)
+    const search = romListResponse.parse(await savedJson(f.request('/roms/search?query=publisher')))
+    assert.equal(search.roms[0].id, local.id)
+    provider = 'Explicit match'
+    const identified = await savedJson(
+      f.request(`${url}/identify`, {
+        body: JSON.stringify({ name: provider }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+      }),
+    )
+    assert.equal(displayedMetadata.parse(identified).gameDescription, 'Local notes')
+    const forged = new FormData()
+    forged.set('gameThumbnailFileIds', id)
+    await expectStatus(f.request(url, { body: forged, method: 'PATCH' }), 400)
+    const upload = new FormData()
+    upload.set('file', new File(['user art'], 'art.jpg'))
+    await expectStatus(f.request(`${url}/thumbnail`, { body: upload, method: 'POST' }), 200)
+    await expectStatus(f.request(`${url}/boxart`, { method: 'DELETE' }), 200)
+    await writeFixture(f.root, 'gamelists/nes/gamelist.xml', xml.replace('Local notes', 'Updated local notes'))
+    await mounted.scan()
+    const row = f.library.select().from(romTable).get()
+    assert.equal(row?.gameName, provider)
+    assert.equal(row?.gameDescription, null)
+    assert.equal(row?.rawGameMetadata?.launchbox.name, provider)
+    assert.equal(row?.gameBoxartFileIds, null)
+    assert.equal(row?.mountedSource?.artwork, 'manual')
+    assert.equal(row?.mountedSource?.esde?.media?.[0].fileId, id)
+    assert.match(row?.gameThumbnailFileIds || '', /^attachments\/alice\/[^,]+$/u)
+    assert.equal(displayedMetadata.parse(await savedJson(f.request(url))).gameDescription, 'Updated local notes')
+
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY = ''
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = ''
+    const config = await getMountedConfiguration()
+    assert.ok(config)
+    const restarted = createMountedLibrary(f.library, config)
+    setMountedLibrary(restarted)
+    await restarted.scan()
+    const reverted = await savedJson(f.request(url))
+    assert.equal(displayedMetadata.parse(reverted).gameDescription, null)
+    assert.equal(displayedMetadata.parse(reverted).gameName, provider)
+    assert.equal(romResponse.parse(reverted).mountedSource?.esde, undefined)
+    await expectStatus(f.request(`/files/${encodeURIComponent(id)}`), 404)
+  })
+
+  await it('streams only signed-in, indexed media from the standalone media tree with ranges, not public redirects', async (t) => {
+    const base = 'Group/灯 & Sound'
+    const cover = syntheticCover()
+    const video = Buffer.concat([Buffer.from('000000186674797069736f6d', 'hex'), Buffer.alloc(200_000, 7)])
+    const pdf = '%PDF-1.7\nSynthetic document\n%%EOF'
+    const f = await fixture(
+      t,
+      {
+        [`downloaded_media/ps1/3dboxes/${base}.JPG`]: Buffer.from('ffd8ffdb', 'hex'),
+        [`downloaded_media/ps1/covers/${base}.png`]: cover,
+        [`downloaded_media/ps1/manuals/${base}.pdf`]: pdf,
+        [`downloaded_media/ps1/miximages/${base}.webp`]: 'RIFF....WEBP',
+        [`downloaded_media/ps1/screenshots/${base}.PNG`]: cover,
+        [`downloaded_media/ps1/videos/${base}.mp4`]: video,
+        [`roms/ps1/${base}.CHD`]: 'disc',
+      },
+      { media: true },
+    )
+    const {
+      roms: [rom],
+    } = await f.list()
+    const media = rom.mountedSource?.esde?.media
+    assert.ok(media)
+    assert.equal(rom.gameName, null)
+    assert.equal(rom.gameBoxartFileIds, null)
+    assert.deepEqual(
+      media.map((item) => item.kind),
+      ['covers', '3dboxes', 'miximages', 'screenshots', 'videos', 'manuals'],
+    )
+    const root = path.join(f.root, 'downloaded_media')
+    const before = await sourceSnapshot(root)
+    process.env.RETROASSEMBLY_RUN_TIME_STORAGE_HOST = 'https://public.fixture.invalid/'
+    const urls = media.map(({ fileId }) => {
+      assert.match(fileId, /^mounted\/esde\/[a-f0-9]{64}\.(?:png|jpg|webp|mp4|pdf)$/u)
+      return `/files/${encodeURIComponent(fileId)}`
+    })
+    const coverUrl = urls[0]
+    const videoUrl = urls[4]
+    const pdfUrl = urls[5]
+    await expectStatus(f.request(coverUrl, {}, ''), 400)
+    await expectStatus(f.request(`/files/${encodeURIComponent('mounted/esde/ps1/covers/anything.png')}`), 404)
+    const image = await expectStatus(f.request(coverUrl, {}, 'bob'), 200)
+    assert.equal(image.headers.get('Content-Type'), 'image/png')
+    assert.equal(image.headers.get('Cache-Control'), 'private, no-store')
+    assert.equal(image.headers.get('Cross-Origin-Resource-Policy'), 'same-origin')
+    assert.equal(image.headers.get('X-Content-Type-Options'), 'nosniff')
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), cover)
+    const head = await expectStatus(f.request(videoUrl, { method: 'HEAD' }), 200)
+    assert.equal(head.headers.get('Content-Type'), 'video/mp4')
+    assert.equal(head.headers.get('Accept-Ranges'), 'bytes')
+    assert.equal(head.headers.get('Content-Length'), String(video.length))
+    assert.equal(await head.text(), '')
+    const part = await expectStatus(f.request(videoUrl, { headers: { Range: 'bytes=4-70000' } }), 206)
+    assert.equal(part.headers.get('Content-Range'), `bytes 4-70000/${video.length}`)
+    assert.equal(part.headers.get('Content-Length'), '69997')
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()), video.subarray(4, 70_001))
+    const tail = await expectStatus(f.request(pdfUrl, { headers: { Range: 'bytes=-5' } }), 206)
+    assert.equal(tail.headers.get('Content-Type'), 'application/pdf')
+    assert.equal(await tail.text(), '%%EOF')
+    const end = await expectStatus(f.request(pdfUrl, { headers: { Range: 'bytes=9-' } }), 206)
+    assert.equal(await end.text(), pdf.slice(9))
+    const invalid = await expectStatus(f.request(pdfUrl, { headers: { Range: 'bytes=1234-' } }), 416)
+    assert.equal(invalid.headers.get('Content-Range'), `bytes */${pdf.length}`)
+    await f.mounted.scan()
+    assert.deepEqual(await sourceSnapshot(root), before)
+    assert.deepEqual(await readdir(f.storage), [])
+    await writeFixture(root, `ps1/covers/${base}.png`, syntheticCover(2))
+    await expectStatus(f.request(coverUrl), 409)
+    await f.mounted.scan()
+    await expectStatus(f.request(coverUrl), 404)
+    await writeFixture(f.roms, `ps1/${base}.CHD`, 'another disc')
+    await expectStatus(f.request(videoUrl), 409)
+    await f.mounted.scan()
+    await expectStatus(f.request(videoUrl), 404)
+    const {
+      roms: [revised],
+    } = await f.list()
+    const current = revised.mountedSource?.esde?.media?.[0].fileId
+    assert.ok(current)
+    await seedLegacyHiddenRom(f.library, rom.id)
+    await expectStatus(f.request(`/files/${encodeURIComponent(current)}`), 404)
+  })
+
+  await it('matches exact original systems and subfolders, rejects collisions and converts only unique stems', async (t) => {
+    const image = syntheticCover()
+    const emulator = '<alternativeEmulator><label>Ignored emulator</label></alternativeEmulator>'
+    const f = await fixture(
+      t,
+      {
+        'downloaded_media/Amiga1200/covers/Folder/Exact.png': image,
+        'downloaded_media/Amiga1200/covers/Folder/Many.jpg': Buffer.from('ffd8ffdb', 'hex'),
+        'downloaded_media/Amiga1200/covers/Folder/Many.png': image,
+        'downloaded_media/amiga1200/covers/Folder/Only.png': image,
+        'downloaded_media/Amiga1200/covers/Only.png': image,
+        'downloaded_media/Amiga1200/covers/Other/Exact.png': image,
+        'downloaded_media/nes/covers/Folder/A.png': image,
+        'gamelists/Amiga1200/gamelist.xml': gamelist(
+          game('./Folder/Only.zip', 'Converted'),
+          game('./Folder/Exact.adz', 'Exact'),
+          game('./Folder/Exact.zip', 'Not unique'),
+          game('./Folder/Many.adz', 'First'),
+          game('./Folder/Many.adz', 'Second'),
+          game('./Folder/Many.zip', 'Do not fall back'),
+          game('./Folder/Two.adz', 'Two ADZ'),
+          game('./Folder/Two.hdz', 'Two HDZ'),
+          game('./folder/Case.zip', 'Wrong case'),
+          game('./Folder/Case.txt', 'Not a ROM'),
+        ).replace('<gameList>', `${emulator}\n<gameList>`),
+        'gamelists/amiga1200/gamelist.xml': gamelist(game('Folder/Case.zip', 'Wrong system case')),
+        'gamelists/amigacd32/gamelist.xml': gamelist(emulator, game('Disc.zip', 'CD32')),
+        'gamelists/nes/gamelist.xml': gamelist(game('Folder/A.nes', 'Other alias')),
+        'gamelists/psx/gamelist.xml': gamelist(game('./Disc.CHD', 'PlayStation')),
+        'roms/Amiga1200/Folder/Case.zip': 'case',
+        'roms/Amiga1200/Folder/Exact.adz': 'A',
+        'roms/Amiga1200/Folder/Exact.hdz': 'B',
+        'roms/Amiga1200/Folder/Many.adz': 'C',
+        'roms/Amiga1200/Folder/Only.HDZ': 'D',
+        'roms/Amiga1200/Folder/Two.zip': 'E',
+        'roms/Amiga1200/Other/Exact.adz': 'other',
+        'roms/amigacd32/Disc.chd': 'CD32',
+        'roms/famicom/Folder/A.nes': 'Famicom',
+        'roms/psx/Disc.zip': 'PSX',
+      },
+      { gamelists: true, media: true },
+    )
+    const { roms } = await f.list()
+    assert.equal(roms.length, 10)
+    assert.doesNotMatch(JSON.stringify(await f.library.select().from(romTable)), /Ignored emulator/u)
+    assert.deepEqual(roms.flatMap((rom) => (rom.gameName ? [rom.gameName] : [])).toSorted(), [
+      'CD32',
+      'Converted',
+      'Exact',
+      'PlayStation',
+    ])
+    assert.equal(roms.find((rom) => rom.gameName === 'Exact')?.fileName, 'Folder/Exact.adz')
+    assert.deepEqual(
+      roms.filter((rom) => rom.mountedSource?.esde?.media).map((rom) => rom.fileName),
+      ['Other/Exact.adz'],
+    )
+  })
+
+  await it('matches real and inferred M3U folders, not grouped members, and binds media to every disk revision', async (t) => {
+    const f = await fixture(
+      t,
+      {
+        'downloaded_media/amiga/covers/Orbit.m3u.png': syntheticCover(),
+        'downloaded_media/amiga/covers/Orbit.m3u/Parts/First.png': syntheticCover(),
+        'downloaded_media/amiga/covers/Relay.png': syntheticCover(),
+        'gamelists/amiga/gamelist.xml': gamelist(
+          game('./Orbit.m3u', 'Real set'),
+          game('./Orbit.m3u/Parts/First.adf', 'Do not import'),
+          game('./Relay.m3u', 'Inferred set'),
+          game('./Relay.m3u/Relay (Disk 2 of 2).adz', 'Also ignored'),
+        ),
+        'roms/amiga/Orbit.m3u/Orbit.m3u': './Parts/First.adf\nSecond.adz',
+        'roms/amiga/Orbit.m3u/Parts/First.adf': 'first',
+        'roms/amiga/Orbit.m3u/Second.adz': 'second',
+        'roms/amiga/Relay.m3u/Relay (Disk 1 of 2).adz': 'one',
+        'roms/amiga/Relay.m3u/Relay (Disk 2 of 2).adz': 'two',
+      },
+      { gamelists: true, media: true },
+    )
+    const { roms } = await f.list()
+    assert.deepEqual(
+      roms.map((rom) => rom.gameName),
+      ['Real set', 'Inferred set'],
+    )
+    const allRows = f.library.select().from(romTable).all()
+    const grouped = allRows.filter((row) => row.mountedSource?.groupedBy)
+    assert.equal(grouped.length, 4)
+    assert.ok(grouped.every((row) => !row.mountedSource?.esde))
+    for (const rom of roms) {
+      const source = rom.mountedSource
+      const fileId = source?.esde?.media?.[0].fileId
+      const disc = source?.playlist?.discs[0]
+      assert.ok(fileId && disc)
+      const url = `/files/${encodeURIComponent(fileId)}`
+      const image = await expectStatus(f.request(url), 200)
+      assert.deepEqual(Buffer.from(await image.arrayBuffer()), syntheticCover())
+      await writeFixture(f.roms, disc.path, 'replacement')
+      await expectStatus(f.request(url), 409)
+    }
+  })
+
+  await it('drops unsafe or malformed sidecars without changing ROM visibility or trusting XML media paths', async (t) => {
+    const xml = 'gamelists/nes/gamelist.xml'
+    const image = 'downloaded_media/nes/covers/One.png'
+    const entry = game('One.nes', 'Local')
+    const f = await fixture(
+      t,
+      {
+        [image]: syntheticCover(),
+        'downloaded_media/nes/3dboxes/One.svg': '<svg/>',
+        'downloaded_media/nes/manuals/One.pdf': '<html>not PDF</html>',
+        'downloaded_media/nes/miximages/One.webp': 'not a webp',
+        'downloaded_media/nes/screenshots/One.jpg': syntheticCover(),
+        'downloaded_media/nes/videos/One.mp4': '<html>not video</html>',
+        'outside.png': syntheticCover(),
+        'roms/nes/One.nes': 'usable ROM',
+        [xml]: gamelist(entry),
+      },
+      { gamelists: true, media: true },
+    )
+    const before = await sourceSnapshot(f.roms)
+    const {
+      roms: [original],
+    } = await f.list()
+    assert.equal(original.gameName, 'Local')
+    const media = original.mountedSource?.esde?.media
+    assert.equal(media?.length, 1)
+    const url = `/files/${encodeURIComponent(media[0].fileId)}`
+    await rm(path.join(f.root, image))
+    await symlink(path.join(f.root, 'outside.png'), path.join(f.root, image))
+    await expectStatus(f.request(url), 503)
+    for (const value of [
+      `<!DOCTYPE gameList [<!ENTITY x "Custom">]><gameList>${entry}</gameList>`,
+      gamelist(game('One.nes', '&undeclared;')),
+      gamelist(entry, '<game>'),
+      `${gamelist(entry)}<gameList/>`,
+      `${gamelist(entry)}<unexpected/>`,
+      gamelist(entry, '<nested>'.repeat(17) + '</nested>'.repeat(17)),
+      gamelist(
+        game('../One.nes', 'unsafe'),
+        game('./%2e%2e/One.nes', 'encoded'),
+        game('./folder/../One.nes', 'traversal'),
+        game('/One.nes', 'absolute'),
+        game('https://example.invalid/One.nes', 'external'),
+        '<game><path>One.nes</path><image>../outside.png</image><players>4-1</players><releasedate>19990231T000000</releasedate></game>',
+      ),
+    ]) {
+      await writeFixture(f.root, xml, value)
+      const scan = await f.mounted.scan()
+      assert.equal(scan.indexed, 1)
+      const {
+        roms: [current],
+      } = await f.list()
+      assert.equal(current.id, original.id)
+      assert.equal(current.mountedSource?.esde, undefined)
+    }
+    await expectStatus(f.request(url), 404)
+    await writeFixture(f.root, xml, gamelist(entry))
+    await fs.truncate(path.join(f.root, xml), 33 * 1024 * 1024)
+    await f.mounted.scan()
+    assert.equal(f.library.select().from(romTable).get()?.mountedSource?.esde, undefined)
+    await writeFixture(f.root, xml, gamelist(entry))
+    await rename(path.join(f.root, 'downloaded_media'), path.join(f.root, 'offline'))
+    const scan = await f.mounted.scan()
+    assert.match(scan.warnings.join(','), /ES-DE media unavailable/u)
+    const {
+      roms: [current],
+    } = await f.list()
+    assert.equal(current.gameName, 'Local')
+    const response = await expectStatus(f.request(`/roms/${current.id}/content`), 200)
+    assert.equal(await response.text(), 'usable ROM')
+    assert.deepEqual(await sourceSnapshot(f.roms), before)
+  })
+
+  await it('rejects configured ES-DE roots inside writable data, other roots or symlinks', async (t) => {
+    const f = await fixture(t, { ...defaultFiles, 'gamelists/NES/gamelist.xml': gamelist() }, { gamelists: true })
+    const root = path.join(f.root, 'gamelists')
+    await assert.rejects(f.mounted.assertWritableDirectory(path.join(root, 'cache')), /overlaps/u)
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = f.data
+    await assert.rejects(getMountedConfiguration(), /overlaps/u)
+    for (const directory of [f.roms, f.bios, root]) {
+      process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = directory
+      await assert.rejects(getMountedConfiguration(), /disjoint/u)
+    }
+    const linked = path.join(f.root, 'alias')
+    await symlink(root, linked)
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = linked
+    await assert.rejects(getMountedConfiguration(), /Symbolic/u)
+  })
+})
 
 await describe('mounted shared library', async () => {
   await it('stores cartridge RAM privately with atomic creation and update preconditions', async (t) => {

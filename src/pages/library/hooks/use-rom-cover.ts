@@ -9,7 +9,11 @@ import {
   getPlatformGameIcon,
   getRomLibretroThumbnail,
 } from '#@/utils/client/library.ts'
-import { getLegacyMountedCoverFallbacks, libretroCoverTypes } from '#@/utils/client/mounted-cover.ts'
+import {
+  getEsdeCoverFileIds,
+  getLegacyMountedCoverFallbacks,
+  libretroCoverTypes,
+} from '#@/utils/client/mounted-cover.ts'
 import { getFileUrl } from '../utils/file.ts'
 import { useIsDemo } from './use-demo.ts'
 import { useMountedLibrary } from './use-mounted-library.ts'
@@ -17,12 +21,9 @@ import { useMountedLibrary } from './use-mounted-library.ts'
 export function useRomCover(rom: Rom) {
   const isDemo = useIsDemo()
   const { automaticMetadataEnabled } = useMountedLibrary()
-  const cachedRomCovers = rom.gameBoxartFileIds
-    ? rom.gameBoxartFileIds
-        .split(',')
-        .filter(Boolean)
-        .map((fileId) => getFileUrl(fileId))
-    : []
+  const localRomCovers = [...(rom.gameBoxartFileIds?.split(',') ?? []), ...getEsdeCoverFileIds(rom)]
+    .filter(Boolean)
+    .map((fileId) => getFileUrl(fileId))
 
   const remoteCovers = useMemo(() => {
     if (rom.mountedSource) {
@@ -60,19 +61,19 @@ export function useRomCover(rom: Rom) {
     }
   }, [remoteCovers])
 
-  const uniqueRomCovers = uniq([...cachedRomCovers, ...remoteCovers]).filter(Boolean)
+  const uniqueRomCovers = uniq([...localRomCovers, ...remoteCovers]).filter(Boolean)
   const platformCover = getPlatformGameIcon(rom.platform)
   const covers = [...uniqueRomCovers, platformCover]
 
   return useSWRImmutable(covers, async () => {
     for (const romCover of uniqueRomCovers) {
-      const cached = cachedRomCovers.includes(romCover)
-      if (!cached && !authorizedRemoteCovers.current.includes(romCover)) {
+      const local = localRomCovers.includes(romCover)
+      if (!local && !authorizedRemoteCovers.current.includes(romCover)) {
         continue
       }
       try {
         await imageLoaded(romCover)
-        if (cached || authorizedRemoteCovers.current.includes(romCover)) {
+        if (local || authorizedRemoteCovers.current.includes(romCover)) {
           return { src: romCover, type: 'rom' }
         }
       } catch {}

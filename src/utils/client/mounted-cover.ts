@@ -8,6 +8,7 @@ import type { Rom } from '#@/controllers/roms/get-roms.ts'
 import { getLibretroThumbnail } from './library.ts'
 
 export const libretroCoverTypes = ['boxart', 'title', 'snap'] as const
+const esdeCoverKinds = ['covers', '3dboxes', 'miximages', 'screenshots'] as const
 
 type CoverRom = Pick<
   Rom,
@@ -18,6 +19,21 @@ function providerName(value: unknown) {
   return typeof value === 'string' && value.trim() ? value : undefined
 }
 
+function hasManualCover(rom: CoverRom) {
+  return (
+    rom.mountedSource?.artwork === 'manual' ||
+    rom.gameBoxartFileIds?.split(',').some((id) => id && !id.startsWith('metadata/'))
+  )
+}
+
+export function getEsdeCoverFileIds(rom: CoverRom) {
+  const media = rom.mountedSource?.esde?.media
+  if (!media || hasManualCover(rom)) {
+    return []
+  }
+  return esdeCoverKinds.flatMap((kind) => media.filter((item) => item.kind === kind).map(({ fileId }) => fileId))
+}
+
 export function getLegacyMountedCoverFallbacks(rom: CoverRom, automaticMetadataEnabled: boolean) {
   const source = rom.mountedSource
   if (
@@ -25,9 +41,8 @@ export function getLegacyMountedCoverFallbacks(rom: CoverRom, automaticMetadataE
     !source?.available ||
     source.artworkMatch ||
     source.catalogMatch ||
-    source.artwork === 'manual' ||
+    hasManualCover(rom) ||
     source.manualMetadataFields?.includes('gameName') ||
-    rom.gameBoxartFileIds?.split(',').some((id) => id && !id.startsWith('metadata/')) ||
     !hasMountedCatalogScope(rom.platform, source.path)
   ) {
     return []

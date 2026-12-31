@@ -64,10 +64,98 @@ a live `.env`; credentials and personal configuration must never be committed.
 | `RETROASSEMBLY_RUN_TIME_DATA_DIRECTORY`              | `/app/data`                                           |
 | `RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY`           | `/app/data/storage`                                   |
 
-Keep the internal directory overrides aligned with their mounts. Writable data/storage
-must not overlap the immutable source directories; invalid configurations fail closed.
-Enrichment is best-effort and requires provider connectivity. Browser emulator cores are
+Keep the internal directory overrides aligned with their mounts. Explicit source roots
+must not overlap writable data/storage; invalid configurations fail closed.
+Provider enrichment is best-effort and requires connectivity. Browser emulator cores are
 downloaded from upstream's pinned CDN URLs; this image is not a fully offline emulator bundle.
+
+### Optional ES-DE sources
+
+Keep the existing `/app/data`, `/app/roms` and `/app/bios` binds and their
+environment variables unchanged. Keep your current image, user, authentication,
+port and `BASE_URL` (for example `8911:8000` and `/retroassembly`). Neither
+optional source requires the other.
+
+For example, an existing deployment can use both sources with **four binds**
+and **no new container environment variables**:
+
+| Linux host example                        | Container        | Access                        |
+| ----------------------------------------- | ---------------- | ----------------------------- |
+| `${DOCKER_DATA}/games/retroassembly/data` | `/app/data`      | Existing writable app data    |
+| `/media/emu/Emulation/roms`               | `/app/roms`      | Existing read-only ROMs       |
+| `/media/emu/Emulation/bios`               | `/app/bios`      | Existing read-only BIOS       |
+| `/media/emu/Emulation`                    | `/app/emulation` | Add read-only for ES-DE media |
+
+The example uses a custom app-data location. Keep your current host path;
+the base sample uses `${DOCKER_DATA}/retroassembly/data`.
+
+#### Add Emulation for media
+
+Append **one item** to the existing `retroassembly` service's `volumes` list:
+
+```yaml
+- type: bind
+  source: /media/emu/Emulation
+  target: /app/emulation
+  read_only: true
+  bind:
+    create_host_path: false
+```
+
+Use the existing path on the **Docker host**, e.g. `/media/emu/Emulation` or
+`/mnt/emu/Emulation`. No new container environment variable is required.
+Alternatively, save [compose.esde-media.yaml](compose.esde-media.yaml) beside
+`compose.yaml` and use this override **instead of** editing the volumes list:
+
+```sh
+export RETROASSEMBLY_EMULATION_SOURCE=/media/emu/Emulation
+docker compose --env-file /dev/null -f compose.yaml -f compose.esde-media.yaml config --quiet
+docker compose --env-file /dev/null -f compose.yaml -f compose.esde-media.yaml up -d --no-build
+```
+
+With mounted libraries enabled, Node checks only
+`/app/emulation/storage/downloaded_media` at startup. If missing or unsafe, it
+skips local media without affecting the ROM library. The parent bind makes other
+files visible to the container, but the app does not scan or serve sibling saves,
+tools, gamelists or other files through it. ROMs and BIOS still come from
+`/app/roms` and `/app/bios`. If you already mount a media directory elsewhere,
+an explicit `RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY` in the service takes
+precedence and must point to a valid, separate, absolute `downloaded_media` root.
+
+#### Use copied gamelists in existing app data
+
+If you already copied the gamelists to `esde-gamelists/` **inside** the app
+data folder, leave them there. No fifth bind or gamelists variable is needed.
+For the example above, the path
+`${DOCKER_DATA}/games/retroassembly/data/esde-gamelists/nes/gamelist.xml`
+appears as `/app/data/esde-gamelists/nes/gamelist.xml`. Copy the **contents**
+of ES-DE's `gamelists/`, not another enclosing `gamelists/` folder.
+
+The application reads this direct child only, never creates it, modifies
+its files or serves XML. The data bind itself stays writable for SQLite,
+temporary catalogs, artwork and saves. Keep `esde-gamelists` separate from
+`/app/data/storage` and do not use symlinks. The existing app-data root
+must exist; an absent `esde-gamelists` directory is fine.
+
+**Optional separate source:** If the gamelists are outside app data, you can
+instead use [compose.esde-gamelists.yaml](compose.esde-gamelists.yaml). It adds
+a separate read-only bind and sets
+`RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY=/app/esde/gamelists`.
+This explicit source takes priority over the copy in app data. Do not set the
+variable to a directory inside app data.
+
+```sh
+export RETROASSEMBLY_ESDE_GAMELISTS_SOURCE="$DOCKER_DATA/games/retroassembly/esde-gamelists"
+docker compose --env-file /dev/null -f compose.yaml -f compose.esde-media.yaml -f compose.esde-gamelists.yaml config --quiet
+docker compose --env-file /dev/null -f compose.yaml -f compose.esde-media.yaml -f compose.esde-gamelists.yaml up -d --no-build
+```
+
+Omit `-f compose.esde-media.yaml` for gamelists alone or if you added the
+Emulation bind directly. Use the same selected `-f` files on subsequent
+Compose commands. Recreate the container when changing binds; restart after
+adding a previously absent directory. For changes inside an existing source,
+choose **Settings → ROM / Metadata → Scan ROM folders**. Local enrichment works
+with provider downloads disabled. See [matching and supported media](../docs/mounted-library.md#es-de-gamelists-and-media).
 
 ### Hosting under a path prefix
 
@@ -306,7 +394,7 @@ that selection or scans the source. **Hide empty platforms** changes the view on
 
 The mounted-only **Settings → ROM / Metadata** tab separates these actions:
 
-- **Scan ROM folders** reconciles filenames and source availability. Unchanged paths retain
+- **Scan ROM folders** reconciles filenames, source availability and optional ES-DE data. Unchanged paths retain
   their ROM IDs, private save/history associations, manual metadata and app-owned artwork.
 - **Refresh metadata** explicitly retries identification with the existing upstream providers,
   reusing cached content hashes when the source revision has not changed.

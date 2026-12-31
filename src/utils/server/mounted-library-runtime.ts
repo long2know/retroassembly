@@ -67,6 +67,13 @@ export interface PlaylistDiscRequest {
   revision: string
 }
 
+export interface MountedReadResult {
+  body: ReadableStream
+  httpEtag: string
+  mediaRange?: 'full' | 'unsatisfiable' | { start: number; end: number }
+  size: number
+}
+
 interface MountedLibraryRuntime {
   applyMatch: (rom: MountedRom, selection: MountedMatchSelection) => Promise<MountedArtworkResult>
   assertPlaylistDiscCurrent: (id: string, revision: string, index: number) => Promise<void>
@@ -74,6 +81,7 @@ interface MountedLibraryRuntime {
   enrichPending: () => Promise<void>
   getBioses: (platform: PlatformName) => MountedBios[]
   getStatus: () => MountedScanStatus
+  hasEsdeMedia: (id: string) => boolean
   identify: (rom: typeof romTable.$inferSelect, match: MountedMetadataMatch) => Promise<typeof romTable.$inferSelect>
   listHiddenGames: () => HiddenMountedGame[]
   refreshMetadata: (options?: { platform?: PlatformName; retryArtwork?: boolean }) => MountedLibraryStatus
@@ -82,7 +90,7 @@ interface MountedLibraryRuntime {
   retryGameArtwork: (rom: MountedRom) => Promise<MountedArtworkResult>
   searchMatches: (rom: MountedRom, query: string) => Promise<{ candidates: MountedMatchCandidate[]; snapshot: string }>
   updateSettings: (settings: Partial<MountedLibrarySettings>) => MountedLibraryStatus
-  readFile: (id: string, signal?: AbortSignal) => Promise<{ body: ReadableStream; httpEtag: string; size: number }>
+  readFile: (id: string, signal?: AbortSignal, headers?: Headers) => Promise<MountedReadResult>
   readPlaylistDisc: (
     disc: PlaylistDiscRequest,
     signal?: AbortSignal,

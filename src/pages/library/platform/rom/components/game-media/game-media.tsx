@@ -1,10 +1,11 @@
 import { ScrollArea } from '@radix-ui/themes'
-import { attemptAsync } from 'es-toolkit'
+import { attemptAsync, uniqBy } from 'es-toolkit'
 import { useCallback, useMemo, useState } from 'react'
 import { flushSync } from 'react-dom'
 import scrollIntoView from 'smooth-scroll-into-view-if-needed'
 import useSWRImmutable from 'swr/immutable'
 import { useMountedLibrary } from '#@/pages/library/hooks/use-mounted-library.ts'
+import { useRomCover } from '#@/pages/library/hooks/use-rom-cover.ts'
 import { useRom } from '#@/pages/library/hooks/use-rom.ts'
 import { getFileUrl } from '#@/pages/library/utils/file.ts'
 import { imageLoaded } from '#@/utils/client/image.ts'
@@ -17,6 +18,7 @@ import { getYouTubeThumbnailUrl } from './youtube-utils.ts'
 
 export function GameMedia() {
   const rom = useRom()
+  const { data: cover } = useRomCover(rom)
   const { automaticMetadataEnabled } = useMountedLibrary()
   const providerMetadata = !rom.mountedSource || automaticMetadataEnabled ? rom.rawGameMetadata : null
 
@@ -68,18 +70,27 @@ export function GameMedia() {
   const [originRect, setOriginRect] = useState<DOMRect | null>(null)
   const thumbRefs = useMemo(() => new Map<number, HTMLElement>(), [])
 
-  const mediaItems: MediaItem[] = []
+  const media: MediaItem[] = []
+  const removedCover = rom.mountedSource?.artwork === 'manual' && !rom.gameBoxartFileIds
+  for (const { fileId, kind } of rom.mountedSource?.esde?.media ?? []) {
+    const src = getFileUrl(fileId)
+    if (kind === 'videos') {
+      media.push({ src, type: 'video' })
+    } else if (kind === 'manuals') {
+      media.push({ src, type: 'pdf' })
+    } else if (cover && src !== cover.src && (!removedCover || kind === 'screenshots')) {
+      media.push({ src, type: 'image' })
+    }
+  }
   if (video && youtubeThumbnailValid) {
-    mediaItems.push({ src: video, type: 'youtube' })
+    media.push({ src: video, type: 'youtube' })
   }
   if (validBuiltinImages) {
     for (const image of validBuiltinImages) {
-      mediaItems.push({ src: image, type: 'image' })
+      media.push({ src: image, type: 'image' })
     }
   }
-  for (const item of userMediaItems) {
-    mediaItems.push(item)
-  }
+  const mediaItems = uniqBy([...media, ...userMediaItems], ({ src }) => src)
   const handleThumbnailClick = useCallback(
     (index: number, event: React.MouseEvent<HTMLElement>) => {
       setOriginRect(event.currentTarget.getBoundingClientRect())

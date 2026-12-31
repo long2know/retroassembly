@@ -1,7 +1,10 @@
 import { and, eq, or, sql } from 'drizzle-orm'
 import { getContext } from 'hono/context-storage'
 import { HTTPException } from 'hono/http-exception'
+import { isMountedLibraryEnabled } from '#@/constants/env.ts'
+import { esdeFilePrefix } from '#@/constants/mounted-library.ts'
 import { romTable, stateTable, statusEnum } from '#@/databases/schema.ts'
+import { getMountedLibrary } from './mounted-library-runtime.ts'
 import { getVisibleRomCondition } from './rom-access.ts'
 
 export async function assertFileReadable(id: string) {
@@ -22,6 +25,10 @@ export async function assertFileReadable(id: string) {
       )
       .limit(1)
     if (state) {
+      return
+    }
+  } else if (id.startsWith(esdeFilePrefix)) {
+    if (isMountedLibraryEnabled() && getMountedLibrary()?.hasEsdeMedia(id)) {
       return
     }
   } else if (id.startsWith('bioses/') || id.startsWith('mounted/bios/')) {

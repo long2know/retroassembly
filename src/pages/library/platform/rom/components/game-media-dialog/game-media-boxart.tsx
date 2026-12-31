@@ -26,7 +26,11 @@ export function GameMediaBoxart() {
 
   async function handleClickResetBoxart() {
     await resetBoxart()
-    setRom({ ...rom, gameBoxartFileIds: null })
+    setRom({
+      ...rom,
+      gameBoxartFileIds: null,
+      mountedSource: rom.mountedSource ? { ...rom.mountedSource, artwork: 'manual' } : null,
+    })
   }
 
   async function handleClickUploadBoxart() {

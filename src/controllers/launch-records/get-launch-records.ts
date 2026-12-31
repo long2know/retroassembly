@@ -2,6 +2,7 @@ import { and, count, countDistinct, desc, eq, inArray, max } from 'drizzle-orm'
 import { getContext } from 'hono/context-storage'
 import { favoriteTable, launchRecordTable, romTable, statusEnum } from '#@/databases/schema.ts'
 import { getVisibleRomCondition } from '#@/utils/server/rom-access.ts'
+import { getDisplayedRomFields } from '#@/utils/server/rom-fields.ts'
 
 export async function getLaunchRecords({ page = 1, pageSize = 100 }: { page?: number; pageSize?: number }) {
   const c = getContext()
@@ -29,7 +30,7 @@ export async function getLaunchRecords({ page = 1, pageSize = 100 }: { page?: nu
       fileId: romTable.fileId,
       fileName: romTable.fileName,
       gameBoxartFileIds: romTable.gameBoxartFileIds,
-      gameName: romTable.gameName,
+      gameName: getDisplayedRomFields().gameName,
       launchboxGameId: romTable.launchboxGameId,
       libretroGameId: romTable.libretroGameId,
       mountedSource: romTable.mountedSource,
