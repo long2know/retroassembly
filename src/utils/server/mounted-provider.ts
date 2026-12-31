@@ -1,5 +1,20 @@
+import { sql } from 'drizzle-orm'
 import { getRunTimeEnv } from '#@/constants/env.ts'
+import { romTable } from '#@/databases/schema.ts'
 import { MountedRepairError } from './mounted-library-runtime.ts'
+
+export function pendingMountedMetadata(retryErrors = true) {
+  const source = romTable.mountedSource
+  return sql`(
+    json_extract(${source}, '$.metadata') IN ('pending', 'disabled')
+    OR (${romTable.platform} = 'amiga' AND json_extract(${source}, '$.amigaCatalogVersion') IS NULL
+      AND json_extract(${source}, '$.metadata') IN ('ready', 'error')
+      AND (${romTable.gameName} IS NULL OR json_extract(${source}, '$.metadataOutcome') = 'no-match'
+        OR (${romTable.gameBoxartFileIds} IS NULL AND json_extract(${source}, '$.artwork') IN ('missing', 'error'))))
+    OR (${retryErrors ? 1 : 0} = 1 AND json_extract(${source}, '$.metadata') = 'error'
+      AND coalesce(json_extract(${source}, '$.metadataAttemptedAt'), 0) < ${Date.now() - 300_000})
+  )`
+}
 
 export function assertMountedMetadataNetworkAllowed() {
   if (getRunTimeEnv().RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED !== 'true') {

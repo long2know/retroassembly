@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { Hono } from 'hono'
 import { contextStorage } from 'hono/context-storage'
+import { Libretrodb } from 'libretrodb'
 import { z } from 'zod'
 import { app as api } from '#@/api/app.ts'
 import { romTable, sessionTable, statusEnum, userTable } from '#@/databases/schema.ts'
@@ -115,7 +116,7 @@ async function setup(t: TestContext, files: Record<string, string | Uint8Array>)
     assert.ok(result)
     return result
   }
-  return { byId, configuration, data, library, request, roms, storage }
+  return { byId, configuration, data, library, mounted, request, roms, storage }
 }
 
 function post(json?: object): RequestInit {
@@ -512,9 +513,197 @@ await it('previews a scoped catalog without edits, confirms only the chosen titl
   assert.equal(requests.length, quiet)
 })
 
+await it('uses local CD32 release aliases without assigning a magazine cover to its featured game', async (t) => {
+  const magazine = 'Amiga CD32 Special 2 (1995-01-12)(Paragon Publishing)(GB)[!][Quik The Thunder Rabbit]'
+  const quik = 'Quik the Thunder Rabbit'
+  const vital = 'Vital Light (1994)(Millennium)[!]'
+  const zool = "Zool - Ninja of the 'Nth' Dimension (1993)(Gremlin)(PAL)[!]"
+  const pursuit = 'Trivial Pursuit - The CD32 Edition v1.0C (1994)(Domark)[!]'
+  const seek = 'Seek & Destroy (1993)(Mindscape)[!]'
+  const roadkill = 'Roadkill (1994)(Acid Software)[!][CDD4971]'
+  const files = [
+    `${quik}.chd`,
+    `${magazine}.iso`,
+    'Vital Light.chd',
+    'Zool - Ninja of the Nth Dimension (Europe).CHD',
+    'Trivial Pursuit - The CD32 Edition v1.0C.chd',
+    'Seek & Destroy [private tag].chd',
+    'Roadkill.chd',
+    'Roadkill (1994)(Acid Software).chd',
+    'Road.chd',
+    'Socrates.chd',
+  ]
+  const f = await setup(t, Object.fromEntries(files.map((name) => [`AmigaCD32/Private folder/${name}`, 'disc'])))
+  const requests: string[] = []
+  const covers = new Set([
+    `${quik} (Europe)`,
+    magazine,
+    vital,
+    zool,
+    pursuit,
+    'Seek _ Destroy (1993)(Mindscape)[!]',
+    'Roadkill (Europe)',
+    roadkill,
+  ])
+  t.mock.method(Libretrodb.prototype, 'getEntries', () => [
+    { description: magazine, name: `${quik} (Paragon Publishing)` },
+    { name: `${quik} (Europe)`, rom_name: `${quik} (Europe).bin` },
+    {
+      description: 'Amiga CD32 Special 3 (1995-04)(Paragon Publishing)(GB)[!][Vital Light]',
+      name: 'Vital Light (Paragon Publishing)',
+    },
+    { description: vital, name: 'Vital Light (Millennium)' },
+    { name: 'Vital Light (Europe)' },
+    { description: zool, name: 'Zool (Gremlin)' },
+    { name: 'Trivial Pursuit - The CD32 Edition (Domark)', rom_name: `${pursuit}.cue` },
+    { description: seek, name: 'Seek & Destroy (Mindscape)' },
+    { description: 'Roadkill (1995)(Acid Software)[!][GH 32]', name: 'Roadkill (Acid Software) (Alt)' },
+    { description: roadkill, name: 'Roadkill (Acid Software)' },
+    { name: 'Roadkill (Europe)' },
+  ])
+  mockProvider(t, (url, init) => {
+    assert.equal(init?.redirect, 'error')
+    assert.equal(init?.body, undefined)
+    const pathname = decodeURIComponent(url.pathname)
+    requests.push(pathname)
+    if (url.origin === 'https://raw.githubusercontent.com') {
+      assert.ok(pathname.endsWith('/Commodore - CD32.rdb'))
+      return new Response(syntheticCatalog('nes'), { headers: { 'Content-Type': 'application/octet-stream' } })
+    }
+    assert.equal(url.origin, 'https://thumbnails.libretro.com')
+    assert.ok(pathname.startsWith('/Commodore - CD32/Named_Boxarts/'))
+    assert.ok(covers.has(path.posix.parse(pathname).name), `unexpected cover: ${pathname}`)
+    return new Response(syntheticCover(), { headers: { 'Content-Type': 'image/png' } })
+  })
+  const rows = f.library.select().from(romTable).all()
+  function row(filename: string) {
+    const found = rows.find((rom) => rom.fileName === `Private folder/${filename}`)
+    assert.ok(found)
+    return f.byId(found.id)
+  }
+  for (const name of files) {
+    const result = await enrichMountedRom(f.library, row(name))
+    assert.equal(result.mountedSource?.identification?.mode, 'name-only')
+    if (name === 'Road.chd' || name === 'Socrates.chd') {
+      assert.equal(result.gameName, null)
+      assert.equal(result.mountedSource?.metadataOutcome, 'no-match')
+      continue
+    }
+    assert.equal(result.mountedSource?.identification?.confidence, 'filename')
+    assert.equal(result.mountedSource?.artwork, 'ready', name)
+    assert.ok(result.gameBoxartFileIds)
+    assert.deepEqual(await readFile(path.join(f.storage, result.gameBoxartFileIds)), syntheticCover())
+  }
+  const standard = row(`${quik}.chd`)
+  assert.equal(standard.gameName, quik)
+  assert.equal(standard.gamePublisher, null)
+  assert.equal(standard.gameReleaseYear, null)
+  assert.equal(standard.mountedSource?.catalogMatch?.name, `${quik} (Europe)`)
+  assert.equal(row(`${magazine}.iso`).gamePublisher, 'Paragon Publishing')
+  assert.equal(row('Vital Light.chd').gamePublisher, 'Millennium')
+  assert.equal(row('Vital Light.chd').gameReleaseYear, 1994)
+  assert.equal(row('Zool - Ninja of the Nth Dimension (Europe).CHD').gameName, "Zool - Ninja of the 'Nth' Dimension")
+  assert.equal(row('Trivial Pursuit - The CD32 Edition v1.0C.chd').gamePublisher, 'Domark')
+  assert.equal(row('Roadkill.chd').gameReleaseYear, null)
+  assert.equal(row('Roadkill.chd').mountedSource?.catalogMatch?.id, undefined)
+  assert.equal(row('Roadkill (1994)(Acid Software).chd').gameReleaseYear, 1994)
+  assert.deepEqual(
+    requests.slice(1).map((request) => path.posix.parse(request).name),
+    [...covers],
+  )
+
+  const unknown = row('Socrates.chd')
+  const endpoint = `${unknown.id}/match`
+  async function search() {
+    const response = await f.request(`${endpoint}?query=quik`)
+    return matchesSchema.parse(await response.json())
+  }
+  const preview = await search()
+  const choice = preview.candidates.find(({ name }) => name.includes('Paragon Publishing'))
+  assert.ok(choice)
+  const selection = { candidateId: choice.id, snapshot: preview.snapshot }
+  await assertArtwork(f.request(endpoint, post({ ...selection, intent: 'cover' })), 'ready')
+  assert.equal(f.byId(unknown.id).gameName, null)
+  await assertArtwork(f.request(`${unknown.id}/retry-artwork`, post()), 'ready')
+  const magazineCover = `/Commodore - CD32/Named_Boxarts/${magazine}.png`
+  assert.deepEqual(requests.slice(-2), [magazineCover, magazineCover])
+  const fresh = await search()
+  await assertArtwork(f.request(endpoint, post({ ...selection, snapshot: fresh.snapshot })), 'ready')
+  assert.equal(f.byId(unknown.id).gameName, choice.name)
+  assert.equal(f.byId(unknown.id).gamePublisher, 'Paragon Publishing')
+  await assertArtwork(f.request(`${unknown.id}/retry-artwork`, post()), 'ready')
+  assert.equal(requests.at(-1), magazineCover)
+  const source = f.byId(unknown.id).mountedSource
+  assert.ok(source)
+  await f.library
+    .update(romTable)
+    .set({
+      gameBoxartFileIds: null,
+      mountedSource: { ...source, artwork: 'missing', catalogMatch: { id: choice.id, name: choice.name } },
+    })
+    .where(eq(romTable.id, unknown.id))
+  await assertArtwork(f.request(`${unknown.id}/retry-artwork`, post()), 'ready')
+  assert.equal(requests.at(-1), magazineCover, 'older saved matches can recover their full artwork alias')
+})
+
+await it('backs off unavailable automatic Amiga catalogs without retrying the download per game', async (t) => {
+  const f = await setup(t, { 'amiga/First.adz': 'archive', 'amiga600/Second.hdz': 'hardfile' })
+  let requests = 0
+  mockProvider(t, (url) => {
+    requests += 1
+    assert.ok(decodeURIComponent(url.pathname).endsWith('/Commodore - Amiga.rdb'))
+    return new Response(null, { status: 503 })
+  })
+  f.mounted.updateSettings({ automaticMetadata: true })
+  await f.mounted.enrichPending()
+  assert.equal(requests, 1)
+  const first = f.library.select().from(romTable).all()
+  for (const rom of first) {
+    assert.equal(rom.mountedSource?.metadata, 'error')
+    assert.equal(rom.mountedSource?.metadataOutcome, 'error')
+    assert.match(rom.mountedSource?.metadataError || '', /catalog is temporarily unavailable/u)
+  }
+  await f.mounted.enrichPending()
+  assert.equal(requests, 1, 'a fresh failure must not be treated as a pre-upgrade miss')
+  for (const rom of first) {
+    assert.ok(rom.mountedSource)
+    await f.library
+      .update(romTable)
+      .set({ mountedSource: { ...rom.mountedSource, metadataAttemptedAt: Date.now() - 300_001 } })
+      .where(eq(romTable.id, rom.id))
+  }
+  await f.mounted.enrichPending()
+  assert.equal(requests, 2)
+})
+
+function mockComputerCatalog(t: TestContext) {
+  const { getEntries } = Libretrodb.prototype
+  t.mock.method(Libretrodb.prototype, 'getEntries', function entries(this: Libretrodb<string>) {
+    return [
+      ...getEntries.call(this),
+      { md5: '0'.repeat(32), name: 'Agony (Disk 1)', rom_name: 'Agony (1992)(Psygnosis)(Disk 1 of 3)[a].adf' },
+      {
+        md5: createHash('md5').update('synthetic disk').digest('hex').toUpperCase(),
+        name: 'Agony (Disk 1)',
+        rom_name: 'Agony (1992)(Psygnosis)(Disk 1 of 3).adf',
+      },
+      { name: 'Agony (Disk 2)', rom_name: 'Agony (1992)(Psygnosis)(Disk 2 of 3).adf' },
+      { name: 'Breathless (AGA) (Disk 1)', rom_name: 'Breathless (1996)(Power Computing)(AGA)(Disk 1 of 3).adf' },
+      { name: 'Super Stardust (Europe) (AGA)', rom_name: 'SuperStardust_v1.2_AGA_0175.lha' },
+      { name: 'Waxworks (Europe)', rom_name: 'Waxworks_v1.1_2274.lha' },
+      { name: 'Waxworks (Europe) (1993)(Accolade)', publisher: 'Accolade', releaseyear: 1993 },
+      { name: 'Lemmings (Europe)' },
+      { name: 'Different games', rom_name: 'Shared_v1.0.lha' },
+      { name: 'Unrelated title', rom_name: 'Shared_v1.0.lha' },
+      { name: 'Unrelated title [1234]', rom_name: 'SpellBook.pdf' },
+    ]
+  })
+}
+
 await it('loads the larger Amiga catalog and retries exact then base-title covers on the pinned mirror', async (t) => {
   const relative = 'AmigaWHDLoad/Private folder/Untitled.lha'
   const f = await setup(t, { [relative]: 'synthetic intact archive' })
+  mockComputerCatalog(t)
   const [rom] = f.library.select().from(romTable).all()
   const catalogUrl =
     'https://raw.githubusercontent.com/libretro/libretro-database/90601bff67dba7057381292f17e08ed2cecbd6dc/rdb/Commodore%20-%20Amiga.rdb'
@@ -571,6 +760,112 @@ await it('loads the larger Amiga catalog and retries exact then base-title cover
   process.env.RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED = 'false'
   await assertProblem(f.request(retry, post(), 403), 'metadata-policy')
   assert.deepEqual(covers, [...expected, ...expected])
+})
+
+await it('prefers an exact ADF digest, accepts intact Amiga media and requires consistent playlist identities', async (t) => {
+  const f = await setup(t, {
+    'amiga/Agony.adf': 'unrecognized bytes',
+    'amiga/Agony.hdz': 'intact hardfile',
+    'amiga/Breathless (1995)(Fields Of Vision)(AGA).hdz': 'different release',
+    'amiga/Private folder/Lemmings.adf': 'synthetic disk',
+    'amiga/SpellBook.adz': 'not a manual',
+    'Amiga600/Agony (1992)(Psygnosis)(Disk 1 of 3).adz': 'intact floppy',
+    'Amiga1200/Mixed.m3u/Agony.adz': 'first game',
+    'Amiga1200/Mixed.m3u/Lemmings.adz': 'other game',
+    'Amiga1200/Mixed.m3u/Mixed.m3u': 'Agony.adz\nLemmings.adz',
+    'Amiga1200/Set.m3u/Agony (Disk 1 of 2).adz': 'first floppy',
+    'Amiga1200/Set.m3u/Agony (Disk 2 of 2).adz': 'second floppy',
+    'WHDLoad/Shared_v1.0.zip': 'ambiguous alias',
+    'WHDLoad/SuperStardust_v1.2_AGA_0175.lha': 'original archive',
+  })
+  mockComputerCatalog(t)
+  const covers: string[] = []
+  let regional = false
+  mockProvider(t, (url) => {
+    if (url.origin === 'https://raw.githubusercontent.com') {
+      assert.ok(decodeURIComponent(url.pathname).endsWith('/Commodore - Amiga.rdb'))
+      return new Response(syntheticCatalog('nes'), { headers: { 'Content-Type': 'application/octet-stream' } })
+    }
+    const { name } = path.posix.parse(decodeURIComponent(url.pathname))
+    covers.push(name)
+    return name === 'Agony' || name === 'Breathless' || (regional && name === 'Super Stardust (Europe) (AGA)')
+      ? new Response(syntheticCover(), { headers: { 'Content-Type': 'image/png' } })
+      : new Response(null, { status: 404 })
+  })
+  f.mounted.updateSettings({ automaticMetadata: true })
+  await f.mounted.enrichPending()
+  const rows = f.library.select().from(romTable).all()
+  function row(name: string) {
+    const found = rows.find((rom) => rom.fileName === name)
+    assert.ok(found, name)
+    return found
+  }
+  const renamed = row('Private folder/Lemmings.adf')
+  assert.equal(renamed.mountedSource?.identification?.confidence, 'content')
+  assert.equal(renamed.gameName, 'Agony')
+  assert.equal(renamed.gamePublisher, 'Psygnosis')
+  assert.equal(renamed.gameReleaseYear, 1992)
+  const different = row('Breathless (1995)(Fields Of Vision)(AGA).hdz')
+  assert.equal(different.gameName, 'Breathless')
+  assert.equal(different.gameReleaseYear, null)
+  assert.equal(different.gamePublisher, null)
+  assert.equal(different.mountedSource?.catalogMatch?.id, undefined)
+  assert.deepEqual(different.mountedSource?.catalogMatch?.coverNames, ['Breathless'])
+  assert.equal(different.mountedSource?.artwork, 'ready')
+  for (const file of ['Agony.adf', 'Agony.hdz', 'Agony (1992)(Psygnosis)(Disk 1 of 3).adz', 'Set.m3u/Set.m3u']) {
+    const rom = row(file)
+    assert.equal(rom.gameName, 'Agony', file)
+    assert.equal(rom.mountedSource?.identification?.confidence, 'filename')
+    assert.equal(rom.mountedSource?.artwork, 'ready')
+  }
+  for (const file of ['Mixed.m3u/Mixed.m3u', 'Shared_v1.0.zip', 'SpellBook.adz']) {
+    assert.equal(row(file).mountedSource?.metadataOutcome, 'no-match')
+  }
+  const grouped = rows.filter((rom) => rom.mountedSource?.groupedBy)
+  assert.equal(grouped.length, 4)
+  assert.ok(grouped.every((rom) => !rom.mountedSource?.identification))
+  const whd = row('SuperStardust_v1.2_AGA_0175.lha')
+  assert.equal(whd.gameName, 'Super Stardust')
+  assert.equal(whd.mountedSource?.artwork, 'missing')
+  assert.equal(whd.mountedSource?.identification?.mode, 'name-only')
+  assert.deepEqual(
+    covers.filter((name) => name.startsWith('Super Stardust')),
+    ['Super Stardust', 'Super Stardust', 'Super Stardust (Europe) (AGA)', 'Super Stardust (Europe) (AGA)'],
+  )
+  regional = true
+  covers.length = 0
+  await enrichMountedRom(f.library, whd)
+  assert.deepEqual(covers, [], 'a metadata refresh honors the negative artwork cache')
+  await assertArtwork(f.request(`${whd.id}/retry-artwork`, post()), 'ready')
+  assert.deepEqual(covers, ['Super Stardust', 'Super Stardust', 'Super Stardust (Europe) (AGA)'])
+  assert.equal(f.byId(whd.id).gameName, whd.gameName)
+})
+
+await it('recovers an undated regional cover without assigning a conflicting release year', async (t) => {
+  const f = await setup(t, { 'amiga/Waxworks (1992)(Accolade).hdz': 'hardfile' })
+  mockComputerCatalog(t)
+  const requests: string[] = []
+  mockProvider(t, (url) => {
+    if (url.origin === 'https://raw.githubusercontent.com') {
+      return new Response(syntheticCatalog('nes'), { headers: { 'Content-Type': 'application/octet-stream' } })
+    }
+    const { name } = path.posix.parse(decodeURIComponent(url.pathname))
+    requests.push(name)
+    return name === 'Waxworks (Europe)'
+      ? new Response(syntheticCover(), { headers: { 'Content-Type': 'image/png' } })
+      : new Response(null, { status: 404 })
+  })
+  const [rom] = f.library.select().from(romTable).all()
+  const result = await enrichMountedRom(f.library, rom)
+  assert.equal(result.gameName, 'Waxworks')
+  assert.equal(result.gamePublisher, null)
+  assert.equal(result.gameReleaseYear, null)
+  assert.equal(result.mountedSource?.catalogMatch?.id, undefined)
+  assert.deepEqual(result.mountedSource?.catalogMatch?.coverNames, ['Waxworks', 'Waxworks (Europe)'])
+  assert.deepEqual(requests, ['Waxworks', 'Waxworks', 'Waxworks (Europe)'])
+  assert.equal(result.mountedSource?.artwork, 'ready')
+  assert.ok(result.gameBoxartFileIds)
+  assert.deepEqual(await readFile(path.join(f.storage, result.gameBoxartFileIds)), syntheticCover())
 })
 
 await it('distinguishes a catalog failure from no match and rejects a changed mounted revision', async (t) => {

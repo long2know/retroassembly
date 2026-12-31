@@ -27,7 +27,12 @@ import { matchRoutes } from 'react-router'
 import { z } from 'zod'
 import { app as api } from '#@/api/app.ts'
 import { inGameSaveAccountHeader, inGameSaveSize } from '#@/constants/in-game-save.ts'
-import { getMountedFormat, mountedPlaylistMaxBytes, resolveMountedPlatform } from '#@/constants/mounted-library.ts'
+import {
+  getMountedFormat,
+  mountedPlaylistMaxBytes,
+  resolveMountedPlatform,
+  type MountedSource,
+} from '#@/constants/mounted-library.ts'
 import { platformMap } from '#@/constants/platform.ts'
 import { getRomPlayback } from '#@/controllers/preference/rom-core-preference.ts'
 import { getRoms } from '#@/controllers/roms/get-roms.ts'
@@ -783,9 +788,12 @@ await describe('mounted shared library', async () => {
       return Promise.resolve(new Response(null, { status: 404 }))
     })
     const enriched = await enrichMountedRom(f.library, cd, { root: f.configuration.roms })
+    const database =
+      'https://raw.githubusercontent.com/libretro/libretro-database/90601bff67dba7057381292f17e08ed2cecbd6dc/rdb/'
     assert.equal(enriched.mountedSource?.identification?.mode, 'name-only')
+    assert.equal(enriched.mountedSource?.metadataOutcome, 'no-match')
     assert.equal(enriched.gameName, null)
-    assert.deepEqual(requests, [])
+    assert.deepEqual(requests, [`${database}Commodore - CD32.rdb`])
     const search = z.object({
       candidates: z.array(z.object({ id: z.string(), name: z.string() })),
       snapshot: z.string(),
@@ -811,21 +819,104 @@ await describe('mounted shared library', async () => {
     assert.deepEqual(await savedJson(f.request(`/roms/${cd.id}/retry-artwork`, { method: 'POST' })), {
       artwork: 'ready',
     })
-    const database =
-      'https://raw.githubusercontent.com/libretro/libretro-database/90601bff67dba7057381292f17e08ed2cecbd6dc/rdb/'
     const covers = [
       `https://thumbnails.libretro.com/Commodore - CD32/Named_Boxarts/${choice.name}.png`,
       `https://cdn.jsdelivr.net/gh/libretro-thumbnails/Commodore_-_CD32@f74ad0dc36be5883f60573fad3bd6254dc1241df/Named_Boxarts/${choice.name}.png`,
     ]
     assert.deepEqual(requests, [
-      `${database}Commodore - Amiga.rdb`,
       `${database}Commodore - CD32.rdb`,
+      `${database}Commodore - Amiga.rdb`,
       ...covers,
       ...covers,
     ])
     const matched = f.library.select().from(romTable).where(eq(romTable.id, cd.id)).get()
     assert.equal(matched?.mountedSource?.catalogMatch?.id, choice.id)
     assert.equal(matched?.platform, 'amiga')
+  })
+
+  await it('upgrades recent Amiga errors and old CD32 misses once without touching manual or other-system rows', async (t) => {
+    const f = await fixture(t, {
+      'roms/amiga/Custom/Circuit Lantern.zip': 'custom art',
+      'roms/amiga/Manual/Circuit Lantern.adf': 'edited title',
+      'roms/amiga/Missing/Circuit Lantern.hdf': 'negative artwork cache',
+      'roms/amiga/Removed/Circuit Lantern.lha': 'removed art',
+      'roms/amiga/Unknown.hdz': 'unmatched hardfile',
+      'roms/Amiga600/Private/Circuit Lantern.adz': 'floppy',
+      'roms/AmigaCD32/Private/Circuit Lantern II.chd': 'disc',
+      'roms/psx/Circuit Lantern II.chd': 'not a CD32 disc',
+    })
+    const before = await sourceSnapshot(f.roms)
+    const mounted = enableFixtureMetadata(f)
+    const initial = f.library.select().from(romTable).all()
+    for (const rom of initial) {
+      assert.ok(rom.mountedSource)
+      const failed = rom.fileName.endsWith('.adz')
+      const mountedSource: MountedSource = {
+        ...rom.mountedSource,
+        artwork: rom.fileName.startsWith('Removed/') ? 'manual' : 'pending',
+        metadata: failed ? 'error' : 'ready',
+        metadataAttemptedAt: Date.now(),
+        metadataError: failed ? 'No provider match was found' : undefined,
+        metadataOutcome: 'no-match',
+      }
+      let gameName: string | null = null
+      if (rom.fileName.startsWith('Manual/')) {
+        mountedSource.metadata = 'manual'
+        gameName = 'My title'
+      } else if (rom.fileName.startsWith('Missing/')) {
+        mountedSource.artwork = 'missing'
+        mountedSource.metadataOutcome = 'matched'
+        gameName = 'Circuit Lantern'
+      }
+      await f.library
+        .update(romTable)
+        .set({
+          gameBoxartFileIds: rom.fileName.startsWith('Custom/') ? 'attachments/alice/keep.png' : null,
+          gameName,
+          mountedSource,
+        })
+        .where(eq(romTable.id, rom.id))
+    }
+    const requests: string[] = []
+    t.mock.method(globalThis, 'fetch', (input: Parameters<typeof fetch>[0]) => {
+      const url = getFetchUrl(input)
+      if (url.origin === 'https://raw.githubusercontent.com') {
+        return Promise.resolve(
+          new Response(syntheticCatalog('nes'), { headers: { 'Content-Type': 'application/octet-stream' } }),
+        )
+      }
+      requests.push(decodeURIComponent(url.href))
+      return Promise.resolve(new Response(syntheticCover(), { headers: { 'Content-Type': 'image/png' } }))
+    })
+    mounted.updateSettings({ automaticMetadata: true })
+    await mounted.enrichPending()
+    const upgraded = f.library.select().from(romTable).all()
+    function row(prefix: string) {
+      const found = upgraded.find(({ mountedSource }) => mountedSource?.path.startsWith(prefix))
+      assert.ok(found)
+      return found
+    }
+    assert.equal(row('AmigaCD32/').gameName, 'Circuit Lantern II')
+    assert.equal(row('Amiga600/').gameName, 'Circuit Lantern')
+    assert.equal(row('Amiga600/').mountedSource?.metadataError, undefined)
+    assert.equal(row('amiga/Unknown').mountedSource?.metadataOutcome, 'no-match')
+    assert.equal(row('amiga/Manual').gameName, 'My title')
+    assert.equal(row('amiga/Manual').mountedSource?.identification, undefined)
+    assert.equal(row('amiga/Custom').gameBoxartFileIds, 'attachments/alice/keep.png')
+    assert.equal(row('amiga/Removed').gameBoxartFileIds, null)
+    assert.equal(row('amiga/Removed').mountedSource?.artwork, 'manual')
+    assert.equal(row('amiga/Missing').mountedSource?.artwork, 'ready')
+    assert.equal(row('psx/').mountedSource?.identification, undefined)
+    assert.deepEqual(requests.toSorted(), [
+      'https://thumbnails.libretro.com/Commodore - Amiga/Named_Boxarts/Circuit Lantern.png',
+      'https://thumbnails.libretro.com/Commodore - Amiga/Named_Boxarts/Circuit Lantern.png',
+      'https://thumbnails.libretro.com/Commodore - CD32/Named_Boxarts/Circuit Lantern II (Europe) (Rev 1).png',
+    ])
+    await mounted.scan()
+    await mounted.enrichPending()
+    assert.equal(mounted.getStatus().metadata.total, 0)
+    assert.deepEqual(f.library.select().from(romTable).all(), upgraded)
+    assert.deepEqual(await sourceSnapshot(f.roms), before)
   })
 
   await it('reconciles idempotently, invalidates same-path replacements, and preserves rows after incomplete scans', async (t) => {
@@ -2400,9 +2491,18 @@ await describe('mounted shared library', async () => {
     assert.equal(f.library.select().from(stateTable).all().length, 1)
     await expectStatus(f.request(disc), 409)
     const mounted = enableFixtureMetadata(f)
-    t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response(null, { status: 404 })))
+    t.mock.method(globalThis, 'fetch', (input: Parameters<typeof fetch>[0]) => {
+      assert.equal(
+        getFetchUrl(input).origin,
+        'https://raw.githubusercontent.com',
+        'never send the private title to a cover host',
+      )
+      return Promise.resolve(
+        new Response(syntheticCatalog('nes'), { headers: { 'Content-Type': 'application/octet-stream' } }),
+      )
+    })
     const artwork = `/roms/${game.id}/retry-artwork`
-    assert.deepEqual(await savedJson(f.request(artwork, { method: 'POST' })), { artwork: 'missing' })
+    assert.deepEqual(await savedJson(f.request(artwork, { method: 'POST' })), { artwork: 'no-title' })
     const extra = `${directory}/Extra.adf`
     await writeFixture(f.roms, extra, 'another disk')
     await expectStatus(f.request(content), 409)

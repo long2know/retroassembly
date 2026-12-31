@@ -18,6 +18,7 @@ import {
 import { platformMap, type PlatformName } from '#@/constants/platform.ts'
 import { mountedLibrarySettingsTable, romTable, statusEnum } from '#@/databases/schema.ts'
 import type { createDrizzle } from './drizzle.ts'
+import type { MountedCatalogLoads } from './mounted-catalog.ts'
 import {
   assertMountedRootAvailable,
   canonicalLocation,
@@ -48,6 +49,7 @@ import {
   readInferredPlaylist,
   type MountedScanItem,
 } from './mounted-playlist.ts'
+import { pendingMountedMetadata } from './mounted-provider.ts'
 import { getUngroupedRomCondition } from './rom-access.ts'
 
 type Library = ReturnType<typeof createDrizzle>['library']
@@ -677,14 +679,6 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
   }
 
   function selectMetadataJob(operation: 'metadata' | 'artwork', options: MetadataJobOptions) {
-    const automatic = options.automatic
-      ? sql`(
-          json_extract(${romTable.mountedSource}, '$.metadata') IN ('pending', 'disabled')
-          OR (${options.retryErrors === false ? 0 : 1} = 1
-            AND json_extract(${romTable.mountedSource}, '$.metadata') = 'error'
-            AND coalesce(json_extract(${romTable.mountedSource}, '$.metadataAttemptedAt'), 0) < ${Date.now() - 300_000})
-        )`
-      : undefined
     const candidates = library
       .select({ id: romTable.id })
       .from(romTable)
@@ -693,7 +687,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           visibleMountedCondition(options.platform),
           getUngroupedRomCondition(library),
           sql`json_extract(${romTable.mountedSource}, '$.metadata') != 'manual'`,
-          automatic,
+          options.automatic ? pendingMountedMetadata(options.retryErrors) : undefined,
           operation === 'artwork' ? and(isNull(romTable.gameBoxartFileIds), isNotNull(romTable.gameName)) : undefined,
         ),
       )
@@ -717,6 +711,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
   ) {
     try {
       const { enrichMountedRom, retryMountedArtwork } = await import('./mounted-metadata.ts')
+      const catalogs: MountedCatalogLoads = new Map()
       for (const candidate of candidates) {
         if (stopped || !networkAllowed() || (options.automatic && !automaticMetadataEnabled())) {
           break
@@ -736,11 +731,13 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           }
           let artwork: MountedSource['artwork']
           if (operation === 'artwork') {
-            const result = await retryMountedArtwork(library, rom)
+            const result = await retryMountedArtwork(library, rom, { catalogs })
             artwork = result.artwork === 'no-title' ? undefined : result.artwork
           } else {
             const result = await enrichMountedRom(library, rom, {
               allowArtwork: options.automatic ? automaticMetadataEnabled : undefined,
+              assertCurrent: rom.platform === 'amiga' ? () => assertMetadataRepairSource(rom) : undefined,
+              catalogs,
               retryArtwork: options.retryArtwork,
               root: configuration.roms,
             })
@@ -915,7 +912,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     async retryGameArtwork(rom: typeof romTable.$inferSelect) {
       await assertMetadataRepairSource(rom)
       const { retryMountedArtwork } = await import('./mounted-metadata.ts')
-      return await retryMountedArtwork(library, rom, () => assertMetadataRepairSource(rom))
+      return await retryMountedArtwork(library, rom, { assertCurrent: () => assertMetadataRepairSource(rom) })
     },
     scan,
     scheduleEnrichment,
