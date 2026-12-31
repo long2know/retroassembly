@@ -72,11 +72,7 @@ async function matchMetadata(root: MountedRoot, system: System, warnings: string
       } else if (match === undefined && !isMountedPlaylistPath(relative)) {
         const extension = path.posix.extname(relative)
         const game = system.stems.get(stem(relative))
-        if (
-          game &&
-          !isMountedPlaylistPath(game.source.path) &&
-          getMountedFormat(system.platform, extension, system.name)
-        ) {
+        if (game && !isMountedPlaylistPath(game.source.path) && getMountedFormat(system.platform, extension)) {
           addUnique(converted, game, metadata)
         }
       }

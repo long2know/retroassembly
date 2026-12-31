@@ -16,6 +16,7 @@ export interface Preference {
       {
         bioses: { fileId: string; fileName: string }[]
         core: CoreName
+        puae?: Record<string, string>
         rewindEnabled: boolean
         shader?: string
       }
@@ -80,6 +81,7 @@ export interface Preference {
     }
   }
   ui: {
+    separateAmigaPlatforms?: boolean
     dateFormat: string
     language: string
     libraryCoverSize: string
@@ -103,6 +105,13 @@ export interface ResolvedPreference extends Preference {
     keyboardMapping: NonNullable<NonNullable<Preference['input']>['keyboardMapping']>
   }
   ui: NonNullable<Preference['ui']>
+}
+
+export function getPuaePreference(preference: Preference, platform: PlatformName) {
+  // Legacy settings are for the original Amiga entry, not every machine that uses PUAE.
+  return (
+    preference.emulator.platform[platform].puae ?? (platform === 'amiga' ? preference.emulator.core.puae : undefined)
+  )
 }
 
 type PartialDeepNullable<T> = {

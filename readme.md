@@ -47,9 +47,10 @@ The published target is **linux/amd64**, not a universal platform/core compatibi
 - [Optional ES-DE media and gamelists](deploy/README.md#optional-es-de-sources): keep data, ROM
   and BIOS mounts unchanged. Add a read-only `Emulation` bind at `/app/emulation` for
   `storage/downloaded_media`. Copied gamelists in `/app/data/esde-gamelists` need no extra bind.
-- [Experimental Amiga setup](docs/mounted-library.md#commodore-amiga-experimental): scan existing
-  ES-DE folders, TOSEC-tagged ZIPs and `.m3u` sets of 2–20 floppies in place, without conversion.
-  See the guide for Kickstart, WHDLoad, hardfiles and CD32 limits.
+- [Experimental Amiga setup](docs/mounted-library.md#commodore-amiga-experimental): browse
+  Amiga, Amiga 600, Amiga 1200, Amiga CD32 and Commodore CDTV separately on mounted libraries.
+  The computer profiles have independent model and Kickstart settings. Keep existing ES-DE
+  folders, hardfiles, TOSEC-tagged ZIPs and `.m3u` floppy sets in place.
 - **Settings → ROM / Metadata** separates file scans, explicit metadata refresh and missing-cover
   retries. Automatic downloads can be disabled for cached-only browsing without deleting artwork.
   **Enabled Platforms → Enable platforms with ROMs** uses indexed counts, including disabled platforms.
@@ -144,6 +145,8 @@ RetroAssembly aims to support a wide range of vintage gaming systems. Emulation 
 | Console                                 | Available Emulators                                |
 | --------------------------------------- | -------------------------------------------------- |
 | Amiga (experimental)                    | `puae`                                             |
+| Amiga 600 / 1200 (mounted)              | `puae`                                             |
+| Amiga CD32 / Commodore CDTV (mounted)   | `puae`                                             |
 | Arcade                                  | `fbneo`, `mame2003_plus`                           |
 | Atari 2600                              | `stella2014`                                       |
 | Atari 5200                              | `a5200`                                            |

@@ -16,7 +16,7 @@ import {
   type MountedMetadataProgress,
   type MountedSource,
 } from '#@/constants/mounted-library.ts'
-import { platformMap, type PlatformName } from '#@/constants/platform.ts'
+import { isAmigaPlatform, platformMap, type PlatformName } from '#@/constants/platform.ts'
 import { mountedLibrarySettingsTable, romTable, statusEnum } from '#@/databases/schema.ts'
 import type { createDrizzle } from './drizzle.ts'
 import { getEsdeFileId, readEsdeMedia, type IndexedEsdeMedia } from './esde-media.ts'
@@ -74,12 +74,14 @@ const amigaForeverNames = new Map([
   ['kick33180.A500', 'amiga-os-120.rom'],
   ['kick34005.A500', 'amiga-os-130.rom'],
   ['kick37175.A500', 'amiga-os-204.rom'],
+  ['kick37350.A600', 'amiga-os-205-a600.rom'],
   ['kick40063.A600', 'amiga-os-310-a600.rom'],
   ['kick39106.A1200', 'amiga-os-300-a1200.rom'],
   ['kick40068.A1200', 'amiga-os-310-a1200.rom'],
   ['kick40068.A4000', 'amiga-os-310-a4000.rom'],
   ['kick40060.CD32', 'amiga-os-310-cd32.rom'],
   ['kick40060.CD32.ext', 'amiga-os-310-cd32-ext.rom'],
+  ['kick34005.CDTV', 'amiga-os-130-cdtv-ext.rom'],
 ])
 
 function visibleMountedCondition(platform?: PlatformName) {
@@ -147,17 +149,20 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     if (!configuration.bios) {
       return { files, mapped }
     }
-    const requirements = new Map<string, { md5?: string; name: string; platform: PlatformName }[]>()
+    const requirements = new Map<string, { md5?: string; name: string; platforms: Set<PlatformName> }[]>()
     for (const platform of Object.values(platformMap)) {
       const canonical = resolveMountedPlatform(platform.name)
       const names = canonical && canonical !== platform.name ? [platform.name, canonical] : [platform.name]
       for (const bios of platform.bioses || []) {
-        const alias = platform.name === 'amiga' && bios.md5 ? amigaForeverNames.get(bios.name) : undefined
+        const alias = isAmigaPlatform(platform.name) && bios.md5 ? amigaForeverNames.get(bios.name) : undefined
         for (const filename of alias ? [bios.name, alias] : [bios.name]) {
           const basename = filename.toLowerCase()
           const matches = requirements.get(basename) ?? []
-          for (const name of names) {
-            matches.push({ md5: bios.md5, name: bios.name, platform: name })
+          const existing = matches.find((match) => match.name === bios.name && match.md5 === bios.md5)
+          if (existing) {
+            existing.platforms = existing.platforms.union(new Set(names))
+          } else {
+            matches.push({ md5: bios.md5, name: bios.name, platforms: new Set(names) })
           }
           requirements.set(basename, matches)
         }
@@ -187,11 +192,13 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           warnings.push(`BIOS ${relative}: checksum does not match ${requirement.name}; not selected`)
           continue
         }
-        const platformBioses = mapped[requirement.platform] || []
-        mapped[requirement.platform] = platformBioses
-        if (!platformBioses.some((bios) => bios.fileName === requirement.name)) {
-          platformBioses.push({ fileId, fileName: requirement.name, mounted: true })
-          files.set(fileId, { path: relative, revision })
+        for (const platform of requirement.platforms) {
+          const platformBioses = mapped[platform] ?? []
+          mapped[platform] = platformBioses
+          if (!platformBioses.some((bios) => bios.fileName === requirement.name)) {
+            platformBioses.push({ fileId, fileName: requirement.name, mounted: true })
+            files.set(fileId, { path: relative, revision })
+          }
         }
       }
     }
@@ -210,7 +217,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           continue
         }
         const extension = path.posix.extname(relative)
-        const format = getMountedFormat(platform, extension, system)
+        const format = getMountedFormat(platform, extension)
         if (!format) {
           continue
         }
@@ -246,7 +253,12 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       }
       const unavailable = library.transaction(function reconcile(transaction) {
         const existing = transaction
-          .select({ fileId: romTable.fileId, id: romTable.id, mountedSource: romTable.mountedSource })
+          .select({
+            fileId: romTable.fileId,
+            id: romTable.id,
+            mountedSource: romTable.mountedSource,
+            platform: romTable.platform,
+          })
           .from(romTable)
           .where(and(isNull(romTable.userId), isNotNull(romTable.mountedSource)))
           .all()
@@ -281,7 +293,13 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
             previous.playlistIssue?.code !== item.source.playlistIssue?.code ||
             previous.playlistIssue?.line !== item.source.playlistIssue?.line
           const esdeChanged = JSON.stringify(previous.esde) !== JSON.stringify(item.source.esde)
-          if (replaced || !previous.available || compatibilityChanged || esdeChanged) {
+          if (
+            replaced ||
+            !previous.available ||
+            compatibilityChanged ||
+            esdeChanged ||
+            rom.platform !== item.platform
+          ) {
             const staleIdentification =
               previous.unsupportedReason &&
               !item.source.unsupportedReason &&
@@ -325,6 +343,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
                     }
                   : {}),
                 mountedSource,
+                platform: item.platform,
               })
               .where(eq(romTable.id, rom.id))
               .run()
@@ -573,8 +592,12 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
 
   async function currentInferredPlaylist(source: MountedSource) {
     const text = await readInferredPlaylist(configuration.roms, source)
+    const platform = resolveMountedPlatform(source.path.split('/', 1)[0])
+    if (!platform || mountedPlaylistFormats[platform]?.core !== 'puae') {
+      throw new HTTPException(404, { message: 'Mounted playlist not found' })
+    }
     for (const disc of source.playlist?.discs ?? []) {
-      assertIndexedMember('amiga', disc)
+      assertIndexedMember(platform, disc)
     }
     return text
   }
@@ -783,7 +806,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           } else {
             const result = await enrichMountedRom(library, rom, {
               allowArtwork: options.automatic ? automaticMetadataEnabled : undefined,
-              assertCurrent: rom.platform === 'amiga' ? () => assertMetadataRepairSource(rom) : undefined,
+              assertCurrent: isAmigaPlatform(rom.platform) ? () => assertMetadataRepairSource(rom) : undefined,
               catalogs,
               retryArtwork: options.retryArtwork,
               root: configuration.roms,
@@ -935,8 +958,11 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       if (!networkAllowed()) {
         throw new HTTPException(403, { message: 'Mounted metadata network access is disabled by server policy' })
       }
-      if (getMountedCatalogPlatform(rom.platform, rom.mountedSource?.path) === 'amigacd32') {
-        throw new HTTPException(422, { message: 'Use Find match to select a title from the CD32 catalog' })
+      const catalog = getMountedCatalogPlatform(rom.platform, rom.mountedSource?.path)
+      if (catalog === 'amigacd32' || catalog === 'cdtv') {
+        throw new HTTPException(422, {
+          message: `Use Find match to select a title from the ${catalog === 'cdtv' ? 'CDTV' : 'CD32'} catalog`,
+        })
       }
       if (rom.mountedSource?.playlist?.inferred) {
         await assertMetadataRepairSource(rom)

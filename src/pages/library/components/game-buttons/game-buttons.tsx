@@ -5,7 +5,7 @@ import { type MouseEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useRevalidator } from 'react-router'
 import { getMountedCatalogPlatform, mountedPlaylistFormats } from '#@/constants/mounted-library.ts'
-import { platformMap } from '#@/constants/platform.ts'
+import { isAmigaPlatform, platformMap } from '#@/constants/platform.ts'
 import type { GameCorePreference } from '#@/controllers/preference/rom-core-preference.ts'
 import { useLaunchButton } from '#@/pages/library/atoms.ts'
 import { useEmulator } from '#@/pages/library/components/emulator-portal/hooks/use-emulator.ts'
@@ -38,10 +38,12 @@ export function GameButtons({ gameCorePreference }: Readonly<{ gameCorePreferenc
     const { playlistIssue, unsupportedReason } = rom.mountedSource
     const playlist = mountedPlaylistFormats[rom.platform]
     const formats = playlist?.extensions.map((extension) => extension.slice(1).toUpperCase()).join(' / ')
-    const amiga = rom.platform === 'amiga'
+    const amiga = isAmigaPlatform(rom.platform)
     const format = amiga ? t('mountedLibrary.amigaPlaylistFormats', { formats }) : formats
     let reason = unsupportedReason
-    if (amiga && /\.ipf$/iu.test(rom.fileName)) {
+    if (rom.platform === 'cdtv') {
+      reason = t('error.amigaCDTV')
+    } else if (amiga && /\.ipf$/iu.test(rom.fileName)) {
       reason = t('error.amigaIPF')
     } else if (amiga && /\.(?:iso|chd|ccd|cue|gdi)$/iu.test(rom.fileName)) {
       reason = t('error.amigaCD32')
@@ -80,12 +82,13 @@ export function GameButtons({ gameCorePreference }: Readonly<{ gameCorePreferenc
             />
           </div>
         ) : null}
-        {['amiga', 'psx', 'n64'].includes(rom.platform) ? (
+        {isAmigaPlatform(rom.platform) || ['psx', 'n64'].includes(rom.platform) ? (
           <div className='mt-1 text-sm opacity-60'>
             {t('platform.emulationExperimental', { platform: platformName })}
             {getMountedCatalogPlatform(rom.platform, rom.mountedSource?.path) === 'amigacd32' ? (
               <p>{t('platform.amigaCD32Note')}</p>
             ) : null}
+            {rom.platform === 'cdtv' ? <p>{t('platform.cdtvNote')}</p> : null}
           </div>
         ) : null}
       </div>
@@ -162,7 +165,9 @@ function GameButtonsContent({ isChangingCore }: Readonly<{ isChangingCore: boole
 
   if (!isPending && (error || playlistStartFailed)) {
     const preparationError = playlist ? 'error.failedToChangeDisc' : 'error.failedToLoadEmulator'
-    const startError = rom.platform === 'amiga' ? 'error.failedToStartAmigaPlaylist' : 'error.failedToStartPlaylist'
+    const startError = isAmigaPlatform(rom.platform)
+      ? 'error.failedToStartAmigaPlaylist'
+      : 'error.failedToStartPlaylist'
     return (
       <div
         className='flex min-h-16 w-full items-center justify-center gap-2 rounded bg-(--accent-3) p-2 lg:w-80'

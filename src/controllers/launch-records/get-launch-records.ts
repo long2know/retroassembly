@@ -15,7 +15,7 @@ export async function getLaunchRecords({ page = 1, pageSize = 100 }: { page?: nu
     eq(launchRecordTable.userId, currentUser.id),
     eq(launchRecordTable.status, 1),
     getVisibleRomCondition(),
-    inArray(launchRecordTable.platform, preference.ui.platforms),
+    inArray(romTable.platform, preference.ui.platforms),
   )
 
   const romsRaw = await library
@@ -25,7 +25,7 @@ export async function getLaunchRecords({ page = 1, pageSize = 100 }: { page?: nu
       id: launchRecordTable.romId,
       isFavorite: favoriteTable.id,
       lastLaunched: max(launchRecordTable.createdAt),
-      platform: launchRecordTable.platform,
+      platform: romTable.platform,
 
       fileId: romTable.fileId,
       fileName: romTable.fileName,

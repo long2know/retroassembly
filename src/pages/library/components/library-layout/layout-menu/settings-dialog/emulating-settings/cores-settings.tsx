@@ -25,17 +25,21 @@ export function CoresSettings() {
   }
 
   const { core } = preference.emulator.platform[selectedPlatform]
-  const coreOptions = coreOptionsMap[core] || []
+  const fixedOptical = selectedPlatform === 'amigacd32' || selectedPlatform === 'cdtv'
+  const coreOptions = (coreOptionsMap[core] || []).filter(
+    ({ name }) => !fixedOptical || (name !== 'puae_model' && name !== 'puae_kickstart'),
+  )
   const showReset = platformMap[selectedPlatform].cores.length > 0 && coreOptions.length > 0
   const isPending = isLoading || state !== 'idle'
 
   async function updateCore(value: CoreName | null) {
     await update({
       emulator: {
-        core: value === null ? { [core]: null } : undefined,
+        core: value === null && (core !== 'puae' || selectedPlatform === 'amiga') ? { [core]: null } : undefined,
         platform: {
           [selectedPlatform]: {
             core: value,
+            puae: value === null && core === 'puae' ? null : undefined,
           },
         },
       },
@@ -117,7 +121,9 @@ export function CoresSettings() {
             </Select.Root>
           </label>
 
-          {coreOptions.length > 0 ? <CoreOptions core={core} coreOptions={coreOptions} /> : null}
+          {coreOptions.length > 0 ? (
+            <CoreOptions core={core} coreOptions={coreOptions} platform={selectedPlatform} />
+          ) : null}
 
           {showReset ? (
             <div className='flex justify-end'>

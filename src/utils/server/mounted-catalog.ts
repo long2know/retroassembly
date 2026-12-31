@@ -132,7 +132,8 @@ async function loadCatalog(platform: MountedCatalogPlatform) {
     const { Libretrodb } = await import('libretrodb')
     const parsed = await Libretrodb.from(filename, { indexHashes: false })
     const entries = new Map<string, CatalogEntry>()
-    const amiga = platform === 'amiga' || platform === 'amigacd32' ? createAmigaCatalog(platform) : undefined
+    const amiga =
+      platform === 'amiga' || platform === 'amigacd32' || platform === 'cdtv' ? createAmigaCatalog(platform) : undefined
     for (const raw of parsed.getEntries()) {
       const { data: record } = recordSchema.safeParse(raw)
       if (record) {

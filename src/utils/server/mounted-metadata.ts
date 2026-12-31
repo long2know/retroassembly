@@ -17,7 +17,7 @@ import {
   type MountedMetadataField,
   type MountedSource,
 } from '#@/constants/mounted-library.ts'
-import type { PlatformName } from '#@/constants/platform.ts'
+import { isAmigaPlatform, type PlatformName } from '#@/constants/platform.ts'
 import { romTable, statusEnum } from '#@/databases/schema.ts'
 import { getPinnedLibretroThumbnailUrl, libretroThumbnailsHost } from '#@/utils/isomorphic/cdn.ts'
 import type { createDrizzle } from './drizzle.ts'
@@ -262,10 +262,9 @@ async function resolveArtwork(rom: MountedRom, names: string[], options: Artwork
     gameBoxartFileIds: changed ? null : rom.gameBoxartFileIds,
   }
   try {
-    const candidates =
-      rom.platform === 'amiga'
-        ? uniqueNames(...names, ...names.map((name) => amigaCoverTitle(name))).slice(0, 3)
-        : names
+    const candidates = isAmigaPlatform(rom.platform)
+      ? uniqueNames(...names, ...names.map((name) => amigaCoverTitle(name))).slice(0, 3)
+      : names
     for (const name of candidates) {
       const id = await cacheMountedCover(rom, name)
       if (id) {
@@ -380,7 +379,7 @@ export async function enrichMountedRom(library: Library, rom: MountedRom, option
     if (identification.mode === 'ambiguous' && !match) {
       throw new Error(identification.error || 'Ambiguous ZIP requires an explicit manual metadata match')
     }
-    if (rom.platform === 'amiga' && !match) {
+    if (isAmigaPlatform(rom.platform) && !match) {
       const catalog = await getMountedAmigaCatalog(
         getMountedCatalogPlatform(rom.platform, source.path),
         options.catalogs,
@@ -476,7 +475,7 @@ export async function enrichMountedRom(library: Library, rom: MountedRom, option
     await updateMountedMetadata(library, current, {
       mountedSource: {
         ...source,
-        ...(rom.platform === 'amiga' && !match ? { amigaCatalogVersion: 1 } : {}),
+        ...(isAmigaPlatform(rom.platform) && !match ? { amigaCatalogVersion: 1 } : {}),
         metadata: source.metadata === 'manual' ? 'manual' : 'error',
         metadataAttemptedAt: Date.now(),
         metadataError: message,
@@ -537,7 +536,7 @@ export async function selectMountedCatalogMatch(
   const sameRelease = !coverOnly && isCurrentCatalogRelease(rom, candidate)
   const artworkMatch = sameRelease ? source.artworkMatch : undefined
   const selected = {
-    coverNames: rom.platform === 'amiga' ? entry.coverNames : undefined,
+    coverNames: isAmigaPlatform(rom.platform) ? entry.coverNames : undefined,
     name: candidate.name,
     shortName: candidate.shortName,
   }
@@ -609,7 +608,7 @@ export async function retryMountedArtwork(
   }
   let names = currentCoverNames(rom)
   const selection = source.artworkMatch ?? source.catalogMatch
-  if (rom.platform === 'amiga' && names[0] && !selection?.coverNames) {
+  if (isAmigaPlatform(rom.platform) && names[0] && !selection?.coverNames) {
     const catalog = await getMountedAmigaCatalog(getMountedCatalogPlatform(rom.platform, source.path), catalogs)
     const id = source.artworkMatch ? undefined : source.catalogMatch?.id
     names = catalog.coverNames(names[0], id) ?? []

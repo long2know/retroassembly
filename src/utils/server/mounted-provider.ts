@@ -1,5 +1,6 @@
-import { sql } from 'drizzle-orm'
+import { inArray, sql } from 'drizzle-orm'
 import { getRunTimeEnv } from '#@/constants/env.ts'
+import { amigaPlatformNames } from '#@/constants/platform.ts'
 import { romTable } from '#@/databases/schema.ts'
 import { MountedRepairError } from './mounted-library-runtime.ts'
 
@@ -7,7 +8,7 @@ export function pendingMountedMetadata(retryErrors = true) {
   const source = romTable.mountedSource
   return sql`(
     json_extract(${source}, '$.metadata') IN ('pending', 'disabled')
-    OR (${romTable.platform} = 'amiga' AND json_extract(${source}, '$.amigaCatalogVersion') IS NULL
+    OR (${inArray(romTable.platform, [...amigaPlatformNames])} AND json_extract(${source}, '$.amigaCatalogVersion') IS NULL
       AND json_extract(${source}, '$.metadata') IN ('ready', 'error')
       AND (${romTable.gameName} IS NULL OR json_extract(${source}, '$.metadataOutcome') = 'no-match'
         OR (${romTable.gameBoxartFileIds} IS NULL AND json_extract(${source}, '$.artwork') IN ('missing', 'error'))))

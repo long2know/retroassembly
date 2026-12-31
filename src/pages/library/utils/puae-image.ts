@@ -106,7 +106,7 @@ export async function resolvePuaeImage(fileName: string, download: () => Promise
     return { extension, kind: 'hardfile', name, read } as const
   }
   if (extension === '.iso' || extension === '.chd') {
-    return { extension, kind: 'cd32', name, read } as const
+    return { extension, kind: 'cd', name, read } as const
   }
   throw new PuaeBootError(zip ? 'error.amigaZip' : 'error.amigaDisk')
 }

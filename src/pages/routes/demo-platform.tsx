@@ -1,5 +1,5 @@
 import { getContext } from 'hono/context-storage'
-import { platformMap } from '#@/constants/platform.ts'
+import { isMountedOnlyPlatform, platformMap } from '#@/constants/platform.ts'
 import { defaultPreference } from '#@/constants/preference.ts'
 import { getDemoRoms } from '#@/controllers/roms/get-demo-roms.ts'
 import { getCommonLoaderData } from '#@/utils/server/loader-data.ts'
@@ -9,6 +9,9 @@ import type { Route } from './+types/library-platform.ts'
 export function loader({ params }: Route.LoaderArgs) {
   const { t } = getContext().var
   const { platform = '' } = params
+  if (isMountedOnlyPlatform(platform)) {
+    throw new Response('Not Found', { status: 404 })
+  }
 
   const preference = structuredClone(defaultPreference)
   preference.ui.platforms = ['gba', 'gbc', 'genesis', 'nes', 'snes']

@@ -2,7 +2,7 @@ import { hash, randomUUID } from 'node:crypto'
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 import type { MountedPlaylistState, MountedSource } from '../../src/constants/mounted-library.ts'
 import { syntheticAmigaControlsDisk, syntheticAmigaControlsPlaylist } from './fixtures/synthetic-amiga-controls.ts'
-import { syntheticAmigaRomCount, syntheticNebulaDisks, syntheticOrbitDisks } from './fixtures/synthetic-amiga.ts'
+import { syntheticNebulaDisks, syntheticOrbitDisks } from './fixtures/synthetic-amiga.ts'
 
 interface Save {
   fileId: string
@@ -30,12 +30,12 @@ async function selectA1200(page: Page) {
   expect(response.ok(), await response.text()).toBe(true)
 }
 
-async function search(page: Page, query: string) {
+async function search(page: Page, query: string, platform = 'amiga') {
   const result = await page.request.get(`${base}/api/v1/roms/search`, { params: { query } })
   expect(result.ok(), await result.text()).toBe(true)
   const { roms }: { roms: { fileName: string; id: string; mountedSource: MountedSource; platform: string }[] } =
     await result.json()
-  return roms.filter((rom) => rom.platform === 'amiga')
+  return roms.filter((rom) => rom.platform === platform)
 }
 
 async function open(page: Page, fileName: string) {
@@ -255,7 +255,7 @@ test('one ES-DE Amiga card boots ZIPs in M3U order, signals DF0 live and restore
   request,
 }, testInfo) => {
   await register(page.request)
-  const results = await search(page, 'Orbit')
+  const results = await search(page, 'Orbit', 'amiga1200')
   const games = results.filter(({ fileName }) => fileName.startsWith('Orbit.m3u/'))
   expect(games.map(({ fileName }) => fileName)).toEqual(['Orbit.m3u/Orbit.m3u'])
   const [{ id, mountedSource }] = games
@@ -286,12 +286,10 @@ test('one ES-DE Amiga card boots ZIPs in M3U order, signals DF0 live and restore
   await expect(sidebar).toHaveText('Amiga')
   await expect(main.getByText('Commodore', { exact: true })).toBeVisible()
   const cards = page.locator('main .game-entry')
-  await expect(cards).toHaveCount(syntheticAmigaRomCount)
   await main.getByRole('searchbox', { exact: true, name: 'Filter games' }).fill('.m3u')
-  await expect(cards).toHaveCount(3)
+  await expect(cards).toHaveCount(2)
   const orbit = cards.and(page.getByTitle(/^Orbit\.m3u\//u))
-  await expect(orbit).toHaveCount(1)
-  await expect(orbit.getByText('Orbit', { exact: true })).toBeVisible()
+  await expect(orbit).toHaveCount(0)
   const banner = main.getByRole('heading', { exact: true, level: 1, name: 'Amiga' }).getByRole('img')
   for (const [image, asset] of [
     [sidebar.getByAltText('Amiga', { exact: true }), 'amiga-check.svg'],
@@ -301,6 +299,11 @@ test('one ES-DE Amiga card boots ZIPs in M3U order, signals DF0 live and restore
     await expect(image).toHaveAttribute('src', `${base}/assets/${asset}`)
     await image.evaluate((element: HTMLImageElement) => element.decode())
   }
+  await page.locator(`.sidebar-link[href="${base}/library/platform/amiga1200"]`).click()
+  await expect(sidebar).toHaveText('Amiga 1200')
+  await main.getByRole('searchbox', { exact: true, name: 'Filter games' }).fill('.m3u')
+  await expect(cards).toHaveCount(1)
+  await expect(orbit.getByText('Orbit', { exact: true })).toBeVisible()
   await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('amiga-esde-grid.png') })
   await orbit.click()
   await page.getByRole('button', { exact: true, name: 'Start' }).click({ timeout: 90_000 })

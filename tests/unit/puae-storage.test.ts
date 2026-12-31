@@ -219,7 +219,7 @@ await it('prepares a standalone ISO or CHD only after both CD32 firmware records
   const options = {
     bios: [...pair].map(([fileName, fileContent]) => ({ fileContent, fileName })),
     core: 'puae',
-    retroarchCoreConfig: puaeConfig({}, [...pair.keys()], { kind: 'cd32', mountedPath, name: 'Disc' }),
+    retroarchCoreConfig: puaeConfig({}, [...pair.keys()], { kind: 'cd', mountedPath, name: 'Disc' }),
   }
   const iso = syntheticAmigaMedia.cd32.create()
   const chd = createSyntheticPsxChd(1)
@@ -272,6 +272,44 @@ await it('prepares a standalone ISO or CHD only after both CD32 firmware records
       key: 'error.amigaCD32',
     })
   }
+})
+
+await it('keeps CDTV optical firmware and hardware separate from CD32, even for the same disc name', async (t) => {
+  const mountedPath = 'CDTV/Beacon.chd'
+  const profile = { kind: 'cd', mountedPath, name: 'Beacon.chd' } as const
+  const pair = new Map([
+    ['kick34005.A500', Uint8Array.of(1)],
+    ['kick34005.CDTV', Uint8Array.of(2)],
+  ])
+  const names = [...pair.keys()]
+  const cd32 = ['kick40060.CD32', 'kick40060.CD32.ext']
+  for (const invalid of [[], [names[0]], [names[1]], cd32]) {
+    assert.throws(() => puaeConfig({}, invalid, profile), { key: 'error.amigaCDTVFirmware' })
+  }
+  assert.throws(() => puaeConfig({ puae_kickstart: 'aros' }, names, profile), { key: 'error.amigaCDTVFirmware' })
+  assert.throws(() => puaeConfig({}, names, { ...profile, mountedPath: 'amigacd32/Beacon.chd' }), {
+    key: 'error.amigaCD32Firmware',
+  })
+  const options = { core: 'puae', retroarchCoreConfig: puaeConfig({}, names, profile) }
+  for (const [extension, bytes] of [
+    ['.iso', syntheticAmigaMedia.cd32.create()],
+    ['.chd', createSyntheticPsxChd(1)],
+  ] as const) {
+    const ready = await preparePuaeStorage(options, { bytes, extension, firmware: pair, mountedPath })
+    assert.equal(ready.options.retroarchCoreConfig.puae_model, 'CDTV')
+    assert.equal(ready.options.retroarchCoreConfig.puae_kickstart, 'auto')
+    assert.equal(ready.options.rom.fileContent, bytes)
+  }
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('No disc fetch without CDTV firmware'))
+  await assert.rejects(
+    preparePuaeMedia(
+      { core: 'puae' },
+      { bioses: [], mountedPath, rom: { fileContent: '/disc', fileName: profile.name } },
+      false,
+    ),
+    { key: 'error.amigaCDTVFirmware' },
+  )
+  assert.equal(fetch.mock.callCount(), 0)
 })
 
 for (const fileName of ['Disc.iso', 'Phase Signal (1994)(Demo Studio)(CD32) [!].CHD']) {

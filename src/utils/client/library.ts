@@ -1,7 +1,7 @@
 import { capitalize, trim } from 'es-toolkit'
 import { parse } from 'goodcodes-parser'
 import { Nostalgist } from 'nostalgist'
-import { platformMap } from '../../constants/platform.ts'
+import { isAmigaPlatform, isMountedOnlyPlatform, platformMap } from '../../constants/platform.ts'
 import { withBasePath } from '../isomorphic/base-url.ts'
 import { getCDNUrl, libretroThumbnailsHost } from '../isomorphic/cdn.ts'
 
@@ -78,6 +78,9 @@ function platformAsset(platform: string, group: string, extension: string) {
   if (platform === 'amiga') {
     return withBasePath(group === 'logos' ? '/assets/amiga-wordmark.svg' : '/assets/amiga-check.svg')
   }
+  if (isMountedOnlyPlatform(platform)) {
+    return withBasePath(`/assets/amiga-models.svg#${platform}`)
+  }
   return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/${group}/${platform}.${extension}`)
 }
 
@@ -122,7 +125,7 @@ export function getRomGoodcodes(rom: {
   if (!rom.gameName && rom.platform === 'arcade' && rom.rawGameMetadata?.libretro?.name) {
     name = rom.rawGameMetadata.libretro.name
   }
-  if (rom.platform === 'amiga') {
+  if (isAmigaPlatform(rom.platform)) {
     if (rom.gameName || 'name' in rom) {
       return { ...parse(`0 - ${name}`), rom: name }
     }

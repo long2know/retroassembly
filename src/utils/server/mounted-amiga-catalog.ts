@@ -49,8 +49,8 @@ function consensus<T>(values: (T | undefined)[]) {
   return known.size === 1 ? known.values().next().value : undefined
 }
 
-export function createAmigaCatalog(platform: 'amiga' | 'amigacd32') {
-  const cd32 = platform === 'amigacd32'
+export function createAmigaCatalog(platform: 'amiga' | 'amigacd32' | 'cdtv') {
+  const cd = platform !== 'amiga'
   const hashes = new Map<string, Edition[]>()
   const names = new Map<string, Edition[]>()
   const titles = new Map<string, Edition[]>()
@@ -71,8 +71,8 @@ export function createAmigaCatalog(platform: 'amiga' | 'amigacd32') {
         entry.publisher ||= details.publisher.trim()
       }
     }
-    const title = baseTitle(cd32 && tosec[0] ? tosec[0] : record.name)
-    const edition = { entry, title, titleKey: key(title), tosec: cd32 ? tosec : undefined }
+    const title = baseTitle(cd && tosec[0] ? tosec[0] : record.name)
+    const edition = { entry, title, titleKey: key(title), tosec: cd ? tosec : undefined }
     if (!edition.titleKey) {
       return
     }
@@ -87,12 +87,12 @@ export function createAmigaCatalog(platform: 'amiga' | 'amigacd32') {
     index(
       titles,
       titleKeys.filter(
-        (alias) => !cd32 || !tosec.length || alias === edition.titleKey || edition.titleKey.startsWith(`${alias} `),
+        (alias) => !cd || !tosec.length || alias === edition.titleKey || edition.titleKey.startsWith(`${alias} `),
       ),
       edition,
     )
     if (
-      !cd32 &&
+      !cd &&
       record.md5 &&
       /^[a-f\d]{32}$/iu.test(record.md5) &&
       (!record.rom_name || /\.adf$/iu.test(record.rom_name))
@@ -145,7 +145,7 @@ export function createAmigaCatalog(platform: 'amiga' | 'amigacd32') {
       )
       .toSorted((a, b) => a.length - b.length)
     const covers: string[] = []
-    if (cd32) {
+    if (cd) {
       const stems = id ? matches.flatMap(({ tosec }) => tosec ?? []) : []
       if (!stems.length) {
         if (id) {

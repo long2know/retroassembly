@@ -11,7 +11,7 @@ import {
   mountedPlaylistFormats,
   mountedRevisionPattern,
 } from '#@/constants/mounted-library.ts'
-import { isPlatformName, type PlatformName } from '#@/constants/platform.ts'
+import { isPlatformName, isUploadPlatform, type PlatformName } from '#@/constants/platform.ts'
 import { deleteLaunchRecord } from '#@/controllers/launch-records/delete-launch-record.ts'
 import { createRom } from '#@/controllers/roms/create-roms.ts'
 import { deleteRom } from '#@/controllers/roms/delete-rom.ts'
@@ -49,7 +49,7 @@ export const roms = new Hono()
       z.object({
         file: z.instanceof(File),
         md5: z.string().optional(),
-        platform: z.custom<PlatformName>(isPlatformName),
+        platform: z.custom<PlatformName>(isUploadPlatform),
       }),
     ),
 
@@ -227,7 +227,7 @@ export const roms = new Hono()
       }
       const filename = `disc-${disc}${file.extension}`
       const response = createFileResponse(file, filename, head)
-      if (rom.platform === 'amiga') {
+      if (format.core === 'puae') {
         response.headers.set('Content-Disposition', `inline; filename="${filename}"`)
       }
       return response

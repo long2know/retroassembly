@@ -11,6 +11,7 @@ const repositoryVersions = {
   'libretro-thumbnails/Coleco_-_ColecoVision': '17a09fab3eef20022e5f19022c7aa4dab5cef163', // https://github.com/libretro-thumbnails/Coleco_-_ColecoVision/commits
   'libretro-thumbnails/Commodore_-_Amiga': '5d3d2d0788344c5606a28bc99210424d9278fcdc', // https://github.com/libretro-thumbnails/Commodore_-_Amiga/commits
   'libretro-thumbnails/Commodore_-_CD32': 'f74ad0dc36be5883f60573fad3bd6254dc1241df', // https://github.com/libretro-thumbnails/Commodore_-_CD32/commits
+  'libretro-thumbnails/Commodore_-_CDTV': 'd9ef58d295559207d762c9bea34a33da45a66e29', // https://github.com/libretro-thumbnails/Commodore_-_CDTV/commits
   'libretro-thumbnails/Fairchild_-_Channel_F': 'f4463eafc549fe8dd371becc107a153f9d5e9b53', // https://github.com/libretro-thumbnails/Fairchild_-_Channel_F/commits
   'libretro-thumbnails/FBNeo_-_Arcade_Games': '7a4f51c8c1bb5cc469aa32acf7511f76a75f62ac', // https://github.com/libretro-thumbnails/FBNeo_-_Arcade_Games/commits
   'libretro-thumbnails/Handheld_Electronic_Game': 'a717495b41498c469ff4579797a6bf4e76fb766a', // https://github.com/libretro-thumbnails/Handheld_Electronic_Game/commits

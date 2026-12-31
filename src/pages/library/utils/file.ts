@@ -1,4 +1,5 @@
 import { BlobReader, BlobWriter, ZipReader } from '@zip.js/zip.js'
+import { isAmigaPlatform } from '#@/constants/platform.ts'
 import { withBasePath } from '#@/utils/isomorphic/base-url.ts'
 import { getFileMd5 } from '#@/utils/isomorphic/misc.ts'
 
@@ -32,7 +33,7 @@ export async function getROMMd5(file: File, platform: string) {
     return
   }
 
-  if (platform === 'arcade' || platform === 'amiga') {
+  if (platform === 'arcade' || isAmigaPlatform(platform)) {
     return getFileMd5(file)
   }
 

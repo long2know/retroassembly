@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { platformMap } from '#@/constants/platform.ts'
+import { isMountedOnlyPlatform, platformMap } from '#@/constants/platform.ts'
 import { getPlatformBanner, getPlatformDevicePhoto } from '#@/utils/client/library.ts'
 import { useDate } from '../../hooks/use-date.ts'
 import { CompanyLogo } from '../../platform/components/company-logo.tsx'
@@ -41,8 +41,13 @@ export function DeviceInfo({ platform }: Readonly<{ platform: string }>) {
   return (
     <div className='flex flex-col lg:flex-row'>
       <div className='flex flex-1 flex-col gap-8'>
-        <h1>
+        <h1 className='flex items-center gap-3'>
           <img alt={t(platformData.displayNameI18nKey)} className='h-16 w-auto lg:px-8' loading='lazy' src={banner} />
+          {isMountedOnlyPlatform(platform) ? (
+            <span aria-hidden className='text-3xl font-bold tracking-tight italic lg:-ml-6 lg:text-4xl'>
+              {t(platformData.displayNameI18nKey)}
+            </span>
+          ) : null}
         </h1>
 
         <div className='rounded bg-(--gray-a3) p-4 lg:px-8'>

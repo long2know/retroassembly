@@ -6,6 +6,7 @@ import { syntheticAmigaMedia } from './synthetic-amiga.ts'
 interface AmigaMedia {
   create: () => Uint8Array | Promise<Uint8Array>
   fileName: string
+  system?: string
 }
 
 async function switchMissingKickstartToAros(page: Page, base: string, gameUrl: string) {
@@ -42,7 +43,9 @@ export async function openMountedAmiga(page: Page, media: AmigaMedia, query = 'S
   }: {
     roms: { fileId: string; fileName: string; id: string; mountedSource: MountedSource; platform: string }[]
   } = await listing.json()
-  const game = roms.find(({ fileName, platform }) => platform === 'amiga' && fileName === media.fileName)
+  const game = roms.find(
+    ({ fileName, platform }) => platform === (media.system ?? 'amiga') && fileName === media.fileName,
+  )
   if (!game) {
     throw new Error(`Missing indexed Amiga media: ${media.fileName}`)
   }
@@ -51,7 +54,7 @@ export async function openMountedAmiga(page: Page, media: AmigaMedia, query = 'S
   const download = await page.request.get(`${base}/api/v1/files/${encodeURIComponent(game.fileId)}`)
   expect(download.status()).toBe(200)
   expect(hash('sha256', await download.body())).toBe(expectedHash)
-  const gameUrl = `${base}/library/platform/amiga/rom/${encodeURIComponent(game.fileName)}?rom_id=${game.id}`
+  const gameUrl = `${base}/library/platform/${game.platform}/rom/${encodeURIComponent(game.fileName)}?rom_id=${game.id}`
   if (media === syntheticAmigaMedia.adf) {
     await switchMissingKickstartToAros(page, base, gameUrl)
   }

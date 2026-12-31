@@ -124,12 +124,25 @@ An unavailable ES-DE tree during a scan does not mark ROMs unavailable.
 
 **First scan:** Keep your existing `roms/` and sibling `bios/` mounted read-only
 (`/app/roms` and `/app/bios` in Compose). No renaming, unpacking or conversion
-is needed. Under `roms/`, the scanner searches `amiga/`, `amiga600/`,
-`amiga1200/` and `amigacd32/` recursively. It also recognizes `amiga500/`,
-`amigawhdload/`, `Commodore Amiga/` and `whdload/`, regardless of case.
-All appear under **Amiga**. Wait for the startup scan or choose
-**Settings → ROM / Metadata → Scan ROM folders**. If you saved a platform
-filter, check **Enabled Platforms**.
+is needed. Wait for the startup scan or choose **Settings → ROM / Metadata → Scan ROM folders**.
+The top-level system folder determines the library entry, independently of the
+emulated model. Folder matching is case-insensitive and scanning is recursive.
+
+| System folder                                                          | Library entry  | Default hardware            |
+| ---------------------------------------------------------------------- | -------------- | --------------------------- |
+| `amiga/`, `amiga500/`, `amigawhdload/`, `Commodore Amiga/`, `whdload/` | Amiga          | Automatic by media and tags |
+| `amiga600/`                                                            | Amiga 600      | A600 (ECS)                  |
+| `amiga1200/`                                                           | Amiga 1200     | A1200 (AGA)                 |
+| `amigacd32/`                                                           | Amiga CD32     | CD32 for optical images     |
+| `cdtv/`                                                                | Commodore CDTV | CDTV for optical images     |
+
+`amiga/Amiga Hardfiles/` and `amiga1200/Amiga Hardfiles/` stay on separate
+shelves even for identical filenames. ES-DE lookups use the original folder.
+Existing games are reclassified in place, retaining IDs, saved states,
+manual edits, favorites, history and collections. Old Amiga links with a
+matching `rom_id` redirect to the new shelf. If Amiga was enabled before the
+split, populated profiles remain visible until you make a new selection under
+**Settings → Library → Enabled Platforms**. Empty systems can be enabled there too.
 
 Use your own games and firmware. Nostalgist runs PUAE in the browser using
 pinned, integrity-checked CDN assets. Indexing does not guarantee a game boots.
@@ -153,11 +166,11 @@ the additional standalone extensions and playlists below are for Node mounts.
   `DH0:` to boot `S/Startup-Sequence`. Without that file it looks for one
   installed WHDLoad game. Amiga Test Kit booted via `DH0:` from a zipped OFS
   HDF and an HDZ. This is not raw hard-disk emulation or RTG support.
-- **CD32:** Only under `amigacd32/`, use a single ISO 9660 `.iso` or compatible
-  CD `.chd` (v5), up to 768 MiB. Leave both model and Kickstart on `auto`.
-  Both CD32 ROMs below are required; there is no AROS fallback. Detection and
-  the missing-firmware warning were tested, not a boot with the real ROM pair.
-  No CUE/BIN track assembly or optical playlists.
+- **CD32 and CDTV:** Use a single ISO 9660 `.iso` or compatible CD `.chd` (v5),
+  up to 768 MiB, under `amigacd32/` or `cdtv/`. The firmware pairs below
+  are not interchangeable. There is no AROS fallback for either optical system.
+  Image checks and missing-firmware handling were tested, not a boot with real
+  firmware. No CUE/BIN track assembly or optical playlists.
 
 The browser unpacks unencrypted ZIP/LHA archives in memory (128 MiB each for
 the archive and total expanded contents, up to 4,096 entries). A ZIP without
@@ -208,14 +221,19 @@ to select a disk for `DF0:`, then **Resume**. Playlist disks are write-protected
 
 #### Model, controls and Kickstart
 
-In **Settings → Emulating**, select **Amiga** under **Emulation for**.
-Leave **Amiga** and **Kickstart ROM** on `auto` for these defaults:
+In **Settings → Emulating → Emulation for**, select the system. Each user can
+set or reset the computer model, Kickstart ROM, RetroPad mode and automatic
+fast-forward independently. The original **Amiga** entry retains legacy PUAE
+choices. The new profiles use the same BIOS directory.
 
-- `amigacd32/`: Only optical images use CD32 emulation and require both
-  verified CD32 ROMs. Non-optical games here use A1200, not CD32.
-- Elsewhere: `amiga1200/` or an AGA/A1200 tag selects A1200. Otherwise,
-  `amiga600/` or an A600 tag selects A600. With neither hint, floppies use
-  A500; hardfiles and WHDLoad use A1200.
+- **Amiga:** On `auto`, AGA/A1200 or A600 tags select that model. Otherwise
+  floppies use A500; hardfiles and WHDLoad use A1200.
+- **Amiga 600** and **Amiga 1200:** `auto` uses the matching computer model
+  unless an explicit Kickstart selects another model.
+- **Amiga CD32:** Optical images require `kick40060.CD32` and `kick40060.CD32.ext`.
+  Existing non-optical games here still use A1200 on auto.
+- **Commodore CDTV:** Optical images require `kick34005.A500` and `kick34005.CDTV`.
+  The optical profiles select their model and firmware automatically.
 
 For Amiga computers, `auto` uses a compatible, checksum-verified Kickstart or
 falls back to built-in AROS. Choose `aros` to force AROS. A specific Kickstart
@@ -237,10 +255,12 @@ mismatches. Encrypted ROMs and `rom.key` are not supported.
 | `kick33180.A500`     | `amiga-os-120.rom`          | `85ad74194e87c08904327de1a9443b7a` |
 | `kick34005.A500`     | `amiga-os-130.rom`          | `82a21c1890cae844b3df741f2762d48d` |
 | `kick37175.A500`     | `amiga-os-204.rom`          | `dc10d7bdd1b6f450773dfb558477c230` |
+| `kick37350.A600`     | `amiga-os-205-a600.rom`     | `465646c9b6729f77eea5314d1f057951` |
 | `kick40063.A600`     | `amiga-os-310-a600.rom`     | `e40a5dfb3d017ba8779faba30cbd1c8e` |
 | `kick39106.A1200`    | `amiga-os-300-a1200.rom`    | `b7cc148386aa631136f510cd29e42fc3` |
 | `kick40068.A1200`    | `amiga-os-310-a1200.rom`    | `646773759326fbac3b2311fd8c8793ee` |
 | `kick40068.A4000`    | `amiga-os-310-a4000.rom`    | `9bdedde6a4f33555b4a270c8ca53297d` |
+| `kick34005.CDTV`     | `amiga-os-130-cdtv-ext.rom` | `89da1838a24460e4b93f4f0c5d92d48d` |
 | `kick40060.CD32`     | `amiga-os-310-cd32.rom`     | `5f8924d013dd57a89cf349f4cdedc6b1` |
 | `kick40060.CD32.ext` | `amiga-os-310-cd32-ext.rom` | `bb72565701b1b6faece07d68ea5da639` |
 
@@ -276,8 +296,8 @@ misses once. A genuine catalog miss does not repeat on every scan. If the game
 already has a title, **Retry missing covers** retries artwork alone.
 
 The server downloads and indexes the pinned Libretro catalog for each system
-in use. `amigacd32/` uses **Commodore - CD32**; the other Amiga folders use
-**Commodore - Amiga**. Matching runs locally, not through msleuth. Standalone
+in use. `amigacd32/` uses **Commodore - CD32**, `cdtv/` uses **Commodore - CDTV**,
+and computer profiles share **Commodore - Amiga**. Matching runs locally, not through msleuth. Standalone
 ADFs prefer an exact disk MD5. Otherwise the server compares the filename
 without its extension to catalog titles, ROM names and descriptions. It
 recognizes common TOSEC tags, regions and WHDLoad version suffixes. Archives,
@@ -412,8 +432,8 @@ Authenticated API endpoints (prefix these paths with `BASE_URL` on subpath deplo
   provider URLs are not accepted.
 - `POST /api/v1/roms/:id/identify`: retry/match with JSON `{ "name": "Game name" }`,
   or a `launchboxId`/`libretroId`. This remains the legacy single-result msleuth
-  endpoint; provider failures are persisted and retryable. CD32 returns `422`.
-  Use the catalog match endpoint for Amiga and CD32.
+  endpoint; provider failures are persisted and retryable. CD32 and CDTV return
+  `422`. Use the catalog match endpoint for the Amiga family.
 - `GET /api/v1/roms/:id/match?query=...`: search the game's platform catalog for
   up to 12 candidates. An empty list is a successful search with no matches;
   an unavailable provider is `502`. PC Engine CD and SuperGrafx folder aliases

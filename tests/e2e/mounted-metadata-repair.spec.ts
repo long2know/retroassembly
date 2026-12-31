@@ -423,14 +423,17 @@ for (const basePath of ['', '/fixtures/retro']) {
         return { card, files, id: rom.id }
       }
 
-      await page.goto(appUrl('/library/platform/amiga'))
-      for (const { images, stem } of esdeGames) {
+      for (const { images, stem, system } of esdeGames) {
+        if (new URL(page.url()).pathname !== `${basePath}/library/platform/${system}`) {
+          await page.goto(appUrl(`/library/platform/${system}`))
+        }
         const { card, files } = findGame(stem)
         const [preferred] = images
         const image = card.locator(`img[src="${files[preferred]}"]`)
         await expect(image).toHaveJSProperty('naturalWidth', preferred === 'screenshots' ? 128 : 96)
       }
       const { card, files, id } = findGame(esdeGames[0].stem)
+      await page.goto(appUrl('/library/platform/amiga600'))
       await expect(card.getByText('Signal Relay', { exact: true })).toBeVisible()
       await card.click()
       await expect(page.getByRole('heading', { name: 'Signal Relay' })).toBeVisible()
@@ -486,7 +489,7 @@ for (const basePath of ['', '/fixtures/retro']) {
       await expect(editor.getByRole('button', { name: 'Delete' })).toHaveCount(1)
       await expect(editor.locator(`img[src="${thumbnail}"]`)).toBeVisible()
       await editor.getByTitle('Reset to defaults').click()
-      const fallback = `a[href="${basePath}/assets/amiga-check.svg"] img`
+      const fallback = `a[href="${basePath}/assets/amiga-models.svg#amiga600"] img`
       await expect(editor.locator(fallback)).toBeVisible()
       await page.reload()
       await expect(page.locator(fallback)).toBeVisible()

@@ -1,9 +1,8 @@
 import { attemptAsync } from 'es-toolkit'
 import type { Nostalgist } from 'nostalgist'
-import { amigaCD32Bioses } from '#@/constants/platform.ts'
 import { ArchiveIndex, maxWHDArchiveSize } from './puae-archive.ts'
 import { unpackPuaeImage } from './puae-image.ts'
-import { getWHDInstall, PuaeBootError } from './puae-media.ts'
+import { getPuaeDiscProfile, getWHDInstall, PuaeBootError } from './puae-media.ts'
 
 export const maxPuaeHardfileSize = maxWHDArchiveSize
 export const maxPuaeCDSize = 768 * 1024 * 1024
@@ -236,11 +235,12 @@ function validateChd(view: DataView) {
 
 export async function preparePuaeStorage<T extends Parameters<typeof Nostalgist.prepare>[0]>(
   options: T,
-  { bytes, extension, firmware, prepareInstall }: StorageSource,
+  { bytes, extension, firmware, mountedPath, prepareInstall }: StorageSource,
 ) {
   if (extension === '.iso' || extension === '.chd') {
-    if (amigaCD32Bioses.some(({ name }) => !firmware.get(name)?.length)) {
-      throw new PuaeBootError('error.amigaCD32Firmware')
+    const disc = getPuaeDiscProfile(mountedPath)
+    if (disc.bioses.some(({ name }) => !firmware.get(name)?.length)) {
+      throw new PuaeBootError(disc.firmwareError)
     }
     try {
       check(bytes.length <= maxPuaeCDSize)
@@ -251,7 +251,7 @@ export async function preparePuaeStorage<T extends Parameters<typeof Nostalgist.
         validateChd(view)
       }
     } catch {
-      throw new PuaeBootError('error.amigaCD32')
+      throw new PuaeBootError(disc.imageError)
     }
     return { options: { ...options, rom: { fileContent: bytes, fileName: `Disc${extension}` } } }
   }
