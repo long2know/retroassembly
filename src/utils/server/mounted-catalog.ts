@@ -8,6 +8,7 @@ import {
   type MountedCatalogPlatform,
   type MountedMatchCandidate,
 } from '#@/constants/mounted-library.ts'
+import { createAmigaCatalog } from './mounted-amiga-catalog.ts'
 import { getMountedLibrary, MountedRepairError } from './mounted-library-runtime.ts'
 import { assertMountedMetadataNetworkAllowed, readMountedProviderBytes } from './mounted-provider.ts'
 
@@ -33,6 +34,7 @@ const recordSchema = z.object({
   description: z.string().optional(),
   developer: z.string().optional(),
   genre: z.string().optional(),
+  md5: editionDetail,
   name: z.string().trim().min(1).max(300),
   publisher: z.string().optional(),
   region: editionDetail,
@@ -42,7 +44,9 @@ const recordSchema = z.object({
   users: boundedInteger(1, 100),
 })
 
-interface CatalogEntry {
+export type CatalogRecord = z.infer<typeof recordSchema>
+
+export interface CatalogEntry {
   candidate: MountedMatchCandidate
   coverNames: string[]
   aliases: string[]
@@ -52,9 +56,13 @@ interface CatalogEntry {
   players?: number
 }
 
-type Catalog = Map<string, CatalogEntry>
+interface Catalog {
+  amiga?: ReturnType<typeof createAmigaCatalog>
+  entries: Map<string, CatalogEntry>
+}
+export type MountedCatalogLoads = Map<MountedCatalogPlatform, Promise<Catalog>>
 const cachedCatalogs = new Map<MountedCatalogPlatform, Catalog>()
-const pendingCatalogs = new Map<MountedCatalogPlatform, Promise<Catalog>>()
+const pendingCatalogs: MountedCatalogLoads = new Map()
 
 function normalize(name: string) {
   return (
@@ -66,7 +74,7 @@ function normalize(name: string) {
   )
 }
 
-function catalogEntry(platform: MountedCatalogPlatform, record: z.infer<typeof recordSchema>): CatalogEntry {
+function catalogEntry(platform: MountedCatalogPlatform, record: CatalogRecord): CatalogEntry {
   const { name } = record
   const shortName = platform === 'arcade' && record.rom_name ? path.posix.parse(record.rom_name).name : undefined
   const normalizedName = normalize(name).join(' ')
@@ -123,25 +131,28 @@ async function loadCatalog(platform: MountedCatalogPlatform) {
     }
     const { Libretrodb } = await import('libretrodb')
     const parsed = await Libretrodb.from(filename, { indexHashes: false })
-    const catalog: Catalog = new Map()
+    const entries = new Map<string, CatalogEntry>()
+    const amiga = platform === 'amiga' || platform === 'amigacd32' ? createAmigaCatalog(platform) : undefined
     for (const raw of parsed.getEntries()) {
       const { data: record } = recordSchema.safeParse(raw)
       if (record) {
         const entry = catalogEntry(platform, record)
-        const existing = catalog.get(entry.candidate.id)
+        // Index individual disks before the manual picker merges identically named releases.
+        amiga?.add(record, entry)
+        const existing = entries.get(entry.candidate.id)
         if (existing) {
           const preferred = !existing.candidate.year && entry.candidate.year ? entry : existing
           preferred.aliases = [...new Set([...existing.aliases, ...entry.aliases])]
-          catalog.set(entry.candidate.id, preferred)
+          entries.set(entry.candidate.id, preferred)
         } else {
-          catalog.set(entry.candidate.id, entry)
+          entries.set(entry.candidate.id, entry)
         }
       }
     }
-    if (!catalog.size) {
+    if (!entries.size) {
       throw new Error('Libretro catalog contains no recognized game records')
     }
-    return catalog
+    return { amiga, entries }
   } finally {
     await rm(filename, { force: true })
   }
@@ -211,7 +222,7 @@ export async function searchMountedCatalog(platform: MountedCatalogPlatform, que
   const catalog = await getCatalog(platform)
   const normalizedQuery = tokens.join(' ')
   const matches: { candidate: MountedMatchCandidate; score: number }[] = []
-  for (const { aliases, candidate } of catalog.values()) {
+  for (const { aliases, candidate } of catalog.entries.values()) {
     const score = Math.max(...aliases.map((alias) => scoreAlias(alias, tokens, normalizedQuery)))
     if (score > 0) {
       matches.push({ candidate, score })
@@ -230,9 +241,22 @@ export async function searchMountedCatalog(platform: MountedCatalogPlatform, que
 
 export async function getMountedCatalogEntry(platform: MountedCatalogPlatform, candidateId: string) {
   const catalog = await getCatalog(platform)
-  const entry = catalog.get(candidateId)
+  const entry = catalog.entries.get(candidateId)
   if (!entry) {
     throw new MountedRepairError('invalid-candidate')
   }
-  return entry
+  const coverNames = catalog.amiga?.coverNames(entry.candidate.name, candidateId)
+  return coverNames ? { ...entry, coverNames } : entry
+}
+
+export async function getMountedAmigaCatalog(platform: MountedCatalogPlatform, loads?: MountedCatalogLoads) {
+  assertMountedMetadataNetworkAllowed()
+  // A failed download must not trigger another download for every game in this job.
+  const loading = loads?.get(platform) ?? getCatalog(platform)
+  loads?.set(platform, loading)
+  const { amiga } = await loading
+  if (!amiga) {
+    throw new MountedRepairError('catalog-unsupported')
+  }
+  return amiga
 }

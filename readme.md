@@ -140,6 +140,7 @@ RetroAssembly aims to support a wide range of vintage gaming systems. Emulation 
 
 | Console                                 | Available Emulators                                |
 | --------------------------------------- | -------------------------------------------------- |
+| Amiga (experimental)                    | `puae`                                             |
 | Arcade                                  | `fbneo`, `mame2003_plus`                           |
 | Atari 2600                              | `stella2014`                                       |
 | Atari 5200                              | `a5200`                                            |
@@ -147,7 +148,6 @@ RetroAssembly aims to support a wide range of vintage gaming systems. Emulation 
 | Atari Lynx                              | `mednafen_lynx`                                    |
 | Channel F                               | `freechaf`                                         |
 | ColecoVision                            | `gearcoleco`                                       |
-| Commodore Amiga (experimental)          | `puae`                                             |
 | Famicom Disk System                     | `fceumm`, `nestopia`                               |
 | Game & Watch                            | `gw`                                               |
 | Game Boy                                | `mgba`, `gearboy`, `gambatte`, `tgbdual`           |

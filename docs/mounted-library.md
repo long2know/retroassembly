@@ -39,14 +39,16 @@ and use opaque source IDs rather than accepting host paths.
 Game links carry an opaque `rom_id` query parameter so identical relative names
 in different aliased system directories cannot select the wrong game.
 
-### Commodore Amiga (experimental)
+<a id="commodore-amiga-experimental"></a>
+
+### Amiga (experimental)
 
 **First scan:** Keep your existing `roms/` and sibling `bios/` mounted read-only
 (`/app/roms` and `/app/bios` in Compose). No renaming, unpacking or conversion
 is needed. Under `roms/`, the scanner searches `amiga/`, `amiga600/`,
 `amiga1200/` and `amigacd32/` recursively. It also recognizes `amiga500/`,
 `amigawhdload/`, `Commodore Amiga/` and `whdload/`, regardless of case.
-All appear under **Commodore Amiga**. Wait for the startup scan or choose
+All appear under **Amiga**. Wait for the startup scan or choose
 **Settings → ROM / Metadata → Scan ROM folders**. If you saved a platform
 filter, check **Enabled Platforms**.
 
@@ -127,7 +129,7 @@ to select a disk for `DF0:`, then **Resume**. Playlist disks are write-protected
 
 #### Model, controls and Kickstart
 
-In **Settings → Emulating**, select **Commodore Amiga** under **Emulation for**.
+In **Settings → Emulating**, select **Amiga** under **Emulation for**.
 Leave **Amiga** and **Kickstart ROM** on `auto` for these defaults:
 
 - `amigacd32/`: Only optical images use CD32 emulation and require both
@@ -186,12 +188,30 @@ selected disk on the same playlist revision, tested through disk 20 on a
 synthetic set. Changing a member or the playlist can invalidate old snapshots.
 Rewind and run-ahead are disabled.
 
-**Missing title or cover?** Only standalone ADFs get a content MD5. Archives,
-ADZ/DMS, hardfiles, optical images and playlists use filename-only identification.
-The installed msleuth provider doesn't support automatic Amiga matching.
-Use **Find match** on the game page. `amigacd32/` uses the separate Libretro
-CD32 catalog and artwork; other Amiga folders use the computer catalog.
-Choose **Use full match** for metadata or **Use cover only** to keep your details.
+#### Matching titles and covers
+
+After upgrading, choose **Settings → ROM / Metadata → Refresh metadata** to
+match already indexed games without renaming or rescanning them. With automatic
+downloads enabled, the next metadata job also revisits earlier Amiga and CD32
+misses once. A genuine catalog miss does not repeat on every scan. If the game
+already has a title, **Retry missing covers** retries artwork alone.
+
+The server downloads and indexes the pinned Libretro catalog for each system
+in use. `amigacd32/` uses **Commodore - CD32**; the other Amiga folders use
+**Commodore - Amiga**. Matching runs locally, not through msleuth. Standalone
+ADFs prefer an exact disk MD5. Otherwise the server compares the filename
+without its extension to catalog titles, ROM names and descriptions. It
+recognizes common TOSEC tags, regions and WHDLoad version suffixes. Archives,
+ADZ/DMS, hardfiles, optical images and playlists are not hashed. An unrecognized
+playlist name can match if every listed disk identifies the same title.
+
+The server never selects a search result just because it looks similar.
+Several editions can share a title and cover without establishing a particular
+release. A conflicting filename year does not override the catalog or assign
+a different edition. Unknown or ambiguous games keep their filenames. On the
+game page use **Find match** → **Use full match** to choose a release, or
+**Use cover only** to keep your details. Manual edits and uploaded or removed
+covers are preserved.
 
 ## Data, scans, and privacy
 
@@ -299,7 +319,8 @@ Authenticated API endpoints (prefix these paths with `BASE_URL` on subpath deplo
   "retryArtwork": false }` (both optional). Explicitly re-identify browsable
   non-manual games, including earlier misses and filename-only matches, using
   cached hashes for unchanged revisions. `retryArtwork` intentionally retries
-  earlier artwork misses/errors; otherwise those negative results remain cached.
+  earlier artwork misses/errors; otherwise those negative results remain cached
+  after the one-time Amiga catalog upgrade.
 - `POST /api/v1/mounted-library/artwork`: JSON `{ "platform": "nes" }` (optional
   scope) retries artwork without a full scan, hashing or requesting ROM
   identification again. Existing cached/custom art and manual rows remain
@@ -308,8 +329,8 @@ Authenticated API endpoints (prefix these paths with `BASE_URL` on subpath deplo
   provider URLs are not accepted.
 - `POST /api/v1/roms/:id/identify`: retry/match with JSON `{ "name": "Game name" }`,
   or a `launchboxId`/`libretroId`. This remains the legacy single-result msleuth
-  endpoint; provider failures are persisted and retryable. CD32 returns `422`;
-  use the catalog match endpoint instead.
+  endpoint; provider failures are persisted and retryable. CD32 returns `422`.
+  Use the catalog match endpoint for Amiga and CD32.
 - `GET /api/v1/roms/:id/match?query=...`: search the game's platform catalog for
   up to 12 candidates. An empty list is a successful search with no matches;
   an unavailable provider is `502`. PC Engine CD and SuperGrafx folder aliases
@@ -498,7 +519,7 @@ hard ceiling returns `403` for explicit provider actions. The browser starts
 cached-only until it has status authorizing automatic requests; the authenticated
 status endpoint supplies that state when the page loader has no snapshot.
 
-Explicit search reads the [Libretro database](https://github.com/libretro/libretro-database/tree/90601bff67dba7057381292f17e08ed2cecbd6dc)
+Explicit search and mounted Amiga identification read the [Libretro database](https://github.com/libretro/libretro-database/tree/90601bff67dba7057381292f17e08ed2cecbd6dc)
 (CC BY-SA 4.0, Libretro database contributors) at a pinned revision using the
 MIT-licensed `libretrodb` parser. Only the platform's RDB is downloaded, with a
 small in-memory cache. The limit is 10 MiB, except for Amiga (11 MiB for the
@@ -516,10 +537,13 @@ bytes are not sent to the catalog host.
 
 Artwork uses the canonical Libretro name, with a canonical LaunchBox title
 or arcade set name as applicable. For each name, an origin `404` tries a pinned
-jsDelivr mirror for the same system. For Amiga, if exact names return `404`
-at both sources, the server retries without trailing tags such as `(Europe)`
-or `(Disk 1)[a]`. This can find covers like `Turrican` and `Alien Breed`
-without changing the selected release. Only all-`404` results are marked `missing`.
+jsDelivr mirror for the same system. Mounted Amiga games try up to three
+catalog-derived names. Computer covers often use a base title without tags
+such as `(Disk 1)[a]`; CD32 covers often use the complete TOSEC name,
+including bracketed tags, or a regional title such as `Superfrog (Europe)`.
+Only catalog names, not private filenames, paths or hashes, are used for
+these artwork requests. **Retry cover art** remembers the selected aliases.
+Only all-`404` results are marked `missing`.
 HTTP errors, timeouts, redirects and unsafe media are marked `error`; a saved
 match remains saved. A changed full match drops the old automatic cover if no
 replacement is available. An unsuccessful cover-only choice or a failed refresh

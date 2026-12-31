@@ -135,8 +135,15 @@ export type MountedMatchIntent = (typeof mountedMatchIntents)[number]
 
 export type MountedArtworkOutcome = 'ready' | 'missing' | 'error' | 'manual' | 'no-title'
 
+interface MountedArtworkMatch {
+  name: string
+  shortName?: string
+  coverNames?: string[]
+}
+
 export interface MountedSource extends MountedMediaFile {
   available: boolean
+  amigaCatalogVersion?: 1
   metadata: 'disabled' | 'pending' | 'ready' | 'error' | 'manual'
   metadataError?: string
   metadataAttemptedAt?: number
@@ -144,9 +151,9 @@ export interface MountedSource extends MountedMediaFile {
   artwork?: 'disabled' | 'pending' | 'ready' | 'missing' | 'error' | 'manual'
   artworkError?: string
   artworkAttemptedAt?: number
-  artworkMatch?: { name: string; shortName?: string }
+  artworkMatch?: MountedArtworkMatch
   artworkTarget?: string
-  catalogMatch?: { id: string; name: string; shortName?: string }
+  catalogMatch?: MountedArtworkMatch & { id?: string }
   groupedBy?: string
   manualMetadataFields?: MountedMetadataField[]
   identification?: MountedIdentification

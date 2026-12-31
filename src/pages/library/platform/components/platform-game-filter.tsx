@@ -103,12 +103,19 @@ export function PlatformGameFilter({ gameFilter }: Readonly<{ gameFilter: string
 
   return (
     <div className='lg:px-4'>
+      <label className='sr-only' htmlFor='platform-game-search'>
+        {label}
+      </label>
       <TextField.Root
-        aria-label={label}
         autoComplete='off'
         className='w-full sm:max-w-72'
+        data-1p-ignore='true'
+        data-form-type='other'
+        data-lpignore='true'
+        id='platform-game-search'
         inputMode='search'
         maxLength={platformGameFilterMaxLength}
+        name='platform-game-search'
         onChange={(event) => {
           clearTimeout(timer.current)
           setDraft(event.currentTarget.value)
@@ -124,6 +131,7 @@ export function PlatformGameFilter({ gameFilter }: Readonly<{ gameFilter: string
         placeholder={label}
         ref={input}
         spellCheck={false}
+        type='search'
         value={draft}
       >
         <TextField.Slot>

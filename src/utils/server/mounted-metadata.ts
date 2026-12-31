@@ -14,17 +14,23 @@ import {
   type MountedIdentification,
   type MountedMatchCandidate,
   type MountedMatchIntent,
+  type MountedMetadataField,
   type MountedSource,
 } from '#@/constants/mounted-library.ts'
 import type { PlatformName } from '#@/constants/platform.ts'
 import { romTable, statusEnum } from '#@/databases/schema.ts'
 import { getPinnedLibretroThumbnailUrl, libretroThumbnailsHost } from '#@/utils/isomorphic/cdn.ts'
 import type { createDrizzle } from './drizzle.ts'
-import type { getMountedCatalogEntry } from './mounted-catalog.ts'
+import { getMountedAmigaCatalog, type CatalogEntry, type MountedCatalogLoads } from './mounted-catalog.ts'
 import type { MountedRoot } from './mounted-files.ts'
 import { getMountedIdentification } from './mounted-identification.ts'
 import { MountedRepairError } from './mounted-library-runtime.ts'
-import { assertMountedMetadataNetworkAllowed, readMountedProviderBytes } from './mounted-provider.ts'
+import {
+  assertMountedMetadataNetworkAllowed,
+  pendingMountedMetadata,
+  readMountedProviderBytes,
+} from './mounted-provider.ts'
+import { getUngroupedRomCondition } from './rom-access.ts'
 import { createFilesystemStorage } from './storage.ts'
 
 type Library = ReturnType<typeof createDrizzle>['library']
@@ -32,6 +38,8 @@ type MountedRom = typeof romTable.$inferSelect
 
 interface EnrichmentOptions {
   allowArtwork?: () => boolean
+  assertCurrent?: () => Promise<void>
+  catalogs?: MountedCatalogLoads
   launchboxId?: number
   libretroId?: string
   manual?: boolean
@@ -81,7 +89,6 @@ class NoProviderMatchError extends Error {
 }
 
 type ProviderMetadata = z.infer<typeof metadataSchema>
-type CatalogEntry = Awaited<ReturnType<typeof getMountedCatalogEntry>>
 
 async function requestMetadata(parameter: { identify: IdentifyParameter } | { query: QueryParameter }) {
   assertMountedMetadataNetworkAllowed()
@@ -197,7 +204,7 @@ function currentCoverNames(rom: MountedRom) {
   const source = rom.mountedSource
   const match = source?.artworkMatch ?? source?.catalogMatch
   if (match) {
-    return uniqueNames(match.name, match.shortName)
+    return match.coverNames ?? uniqueNames(match.name, match.shortName)
   }
   if (source && getMountedManualMetadataFields(source).includes('gameName')) {
     return uniqueNames(rom.gameName)
@@ -256,7 +263,9 @@ async function resolveArtwork(rom: MountedRom, names: string[], options: Artwork
   }
   try {
     const candidates =
-      rom.platform === 'amiga' ? uniqueNames(...names, ...names.map((name) => amigaCoverTitle(name))) : names
+      rom.platform === 'amiga'
+        ? uniqueNames(...names, ...names.map((name) => amigaCoverTitle(name))).slice(0, 3)
+        : names
     for (const name of candidates) {
       const id = await cacheMountedCover(rom, name)
       if (id) {
@@ -330,6 +339,26 @@ async function findProviderMatch(
   }
 }
 
+function catalogFields(
+  entry: Pick<CatalogEntry, 'developer' | 'genres' | 'players' | 'publisher'>,
+  year?: number,
+  manualFields: ReadonlySet<MountedMetadataField> = new Set(),
+) {
+  return {
+    gameDescription: manualFields.has('gameDescription') ? undefined : null,
+    gameDeveloper: manualFields.has('gameDeveloper') ? undefined : (entry.developer ?? null),
+    gameGenres: manualFields.has('gameGenres') ? undefined : (entry.genres ?? null),
+    gamePlayers: manualFields.has('gamePlayers') ? undefined : (entry.players ?? null),
+    gamePublisher: manualFields.has('gamePublisher') ? undefined : (entry.publisher ?? null),
+    gameRating: null,
+    gameReleaseDate: manualFields.has('gameReleaseDate') ? undefined : null,
+    gameReleaseYear: manualFields.has('gameReleaseDate') ? null : (year ?? null),
+    launchboxGameId: null,
+    libretroGameId: null,
+    rawGameMetadata: null,
+  }
+}
+
 export async function enrichMountedRom(library: Library, rom: MountedRom, options: EnrichmentOptions = {}) {
   if (!rom.mountedSource?.available) {
     throw new Error('Mounted source is unavailable')
@@ -351,10 +380,42 @@ export async function enrichMountedRom(library: Library, rom: MountedRom, option
     if (identification.mode === 'ambiguous' && !match) {
       throw new Error(identification.error || 'Ambiguous ZIP requires an explicit manual metadata match')
     }
-    // msleuth has no CD32 system. Keep the filename identity for the separate Libretro catalog picker.
-    if (getMountedCatalogPlatform(rom.platform, source.path) === 'amigacd32') {
+    if (rom.platform === 'amiga' && !match) {
+      const catalog = await getMountedAmigaCatalog(
+        getMountedCatalogPlatform(rom.platform, source.path),
+        options.catalogs,
+      )
+      const result = catalog.match(identification, source.playlist)
+      const next: MountedSource = {
+        ...source,
+        amigaCatalogVersion: 1,
+        metadata: 'ready',
+        metadataAttemptedAt: Date.now(),
+        metadataError: undefined,
+        metadataOutcome: result ? 'matched' : 'no-match',
+      }
+      if (!result) {
+        await options.assertCurrent?.()
+        return await updateMountedMetadata(library, current, { mountedSource: next })
+      }
+      const { confidence, coverNames, id, name, title, year } = result
+      const { gameBoxartFileIds, ...artwork } = await resolveArtwork(
+        current,
+        source.artworkMatch ? currentCoverNames(current) : coverNames,
+        { ...options, retryArtwork: options.retryArtwork || !source.catalogMatch },
+      )
+      await options.assertCurrent?.()
       return await updateMountedMetadata(library, current, {
-        mountedSource: { ...source, metadata: 'ready', metadataAttemptedAt: Date.now(), metadataOutcome: 'no-match' },
+        ...catalogFields(result, year),
+        gameBoxartFileIds,
+        gameName: title,
+        mountedSource: {
+          ...next,
+          artworkError: undefined,
+          ...artwork,
+          catalogMatch: { coverNames, id, name },
+          identification: { ...identification, confidence },
+        },
       })
     }
     const metadata = (await findProviderMatch(rom.platform, identification, match)) || {}
@@ -368,7 +429,7 @@ export async function enrichMountedRom(library: Library, rom: MountedRom, option
     const artworkMatch = match ? undefined : source.artworkMatch
     const { gameBoxartFileIds, ...artwork } = await resolveArtwork(
       current,
-      artworkMatch ? uniqueNames(artworkMatch.name, artworkMatch.shortName) : providerCoverNames(metadata, gameName),
+      artworkMatch ? currentCoverNames(current) : providerCoverNames(metadata, gameName),
       options,
     )
     const date = launchbox?.releaseDate ? DateTime.fromISO(launchbox.releaseDate) : undefined
@@ -408,20 +469,21 @@ export async function enrichMountedRom(library: Library, rom: MountedRom, option
       rawGameMetadata: { launchbox, libretro },
     })
   } catch (error) {
-    if (error instanceof MountedRepairError) {
+    if (error instanceof MountedRepairError && error.code !== 'catalog-provider') {
       throw error
     }
     const message = error instanceof Error ? error.message : String(error)
     await updateMountedMetadata(library, current, {
       mountedSource: {
         ...source,
+        ...(rom.platform === 'amiga' && !match ? { amigaCatalogVersion: 1 } : {}),
         metadata: source.metadata === 'manual' ? 'manual' : 'error',
         metadataAttemptedAt: Date.now(),
         metadataError: message,
         metadataOutcome: error instanceof NoProviderMatchError ? 'no-match' : 'error',
       },
     })
-    if (!(error instanceof NoProviderMatchError)) {
+    if (!(error instanceof NoProviderMatchError || error instanceof MountedRepairError)) {
       console.warn(`Mounted metadata request failed: ${message}`)
     }
     throw error
@@ -474,7 +536,12 @@ export async function selectMountedCatalogMatch(
   const coverOnly = intent === 'cover'
   const sameRelease = !coverOnly && isCurrentCatalogRelease(rom, candidate)
   const artworkMatch = sameRelease ? source.artworkMatch : undefined
-  const names = artworkMatch ? uniqueNames(artworkMatch.name, artworkMatch.shortName) : entry.coverNames
+  const selected = {
+    coverNames: rom.platform === 'amiga' ? entry.coverNames : undefined,
+    name: candidate.name,
+    shortName: candidate.shortName,
+  }
+  const names = artworkMatch ? currentCoverNames(rom) : entry.coverNames
   const { gameBoxartFileIds, ...artwork } = await resolveArtwork(rom, names, {
     refreshArtwork: coverOnly,
     retryArtwork: true,
@@ -488,7 +555,7 @@ export async function selectMountedCatalogMatch(
           ...source,
           artworkError: undefined,
           ...artwork,
-          artworkMatch: { name: candidate.name, shortName: candidate.shortName },
+          artworkMatch: selected,
         },
       })
     }
@@ -496,21 +563,7 @@ export async function selectMountedCatalogMatch(
   }
 
   const manualFields = new Set(getMountedManualMetadataFields(source))
-  const replacement = sameRelease
-    ? {}
-    : {
-        gameDescription: manualFields.has('gameDescription') ? undefined : null,
-        gameDeveloper: manualFields.has('gameDeveloper') ? undefined : (entry.developer ?? null),
-        gameGenres: manualFields.has('gameGenres') ? undefined : (entry.genres ?? null),
-        gamePlayers: manualFields.has('gamePlayers') ? undefined : (entry.players ?? null),
-        gamePublisher: manualFields.has('gamePublisher') ? undefined : (entry.publisher ?? null),
-        gameRating: null,
-        gameReleaseDate: manualFields.has('gameReleaseDate') ? undefined : null,
-        gameReleaseYear: manualFields.has('gameReleaseDate') ? null : (candidate.year ?? null),
-        launchboxGameId: null,
-        libretroGameId: null,
-        rawGameMetadata: null,
-      }
+  const replacement = sameRelease ? {} : catalogFields(entry, candidate.year, manualFields)
   const identification =
     sameRelease || !source.identification ? source.identification : { ...source.identification, confidence: undefined }
   await updateMountedMetadata(library, rom, {
@@ -522,7 +575,7 @@ export async function selectMountedCatalogMatch(
       artworkError: undefined,
       ...artwork,
       artworkMatch,
-      catalogMatch: { id: candidate.id, name: candidate.name, shortName: candidate.shortName },
+      catalogMatch: { id: candidate.id, ...selected },
       identification,
       manualMetadataFields: [...manualFields].filter((field) => field !== 'gameName'),
       metadata: 'manual',
@@ -541,7 +594,11 @@ function reportedArtwork(artwork?: MountedSource['artwork']): MountedArtworkOutc
   return 'no-title'
 }
 
-export async function retryMountedArtwork(library: Library, rom: MountedRom, assertCurrent?: () => Promise<void>) {
+export async function retryMountedArtwork(
+  library: Library,
+  rom: MountedRom,
+  { assertCurrent, catalogs }: Pick<EnrichmentOptions, 'assertCurrent' | 'catalogs'> = {},
+) {
   const source = rom.mountedSource
   if (!source?.available) {
     throw new MountedRepairError('source-unavailable')
@@ -550,7 +607,16 @@ export async function retryMountedArtwork(library: Library, rom: MountedRom, ass
   if (hasManualArtwork(rom)) {
     return { artwork: 'manual' as const }
   }
-  const names = currentCoverNames(rom)
+  let names = currentCoverNames(rom)
+  const selection = source.artworkMatch ?? source.catalogMatch
+  if (rom.platform === 'amiga' && names[0] && !selection?.coverNames) {
+    const catalog = await getMountedAmigaCatalog(getMountedCatalogPlatform(rom.platform, source.path), catalogs)
+    const id = source.artworkMatch ? undefined : source.catalogMatch?.id
+    names = catalog.coverNames(names[0], id) ?? []
+    if (selection && rom.gameBoxartFileIds && names.length) {
+      names = uniqueNames(selection.name, ...names)
+    }
+  }
   if (!names.length) {
     return { artwork: 'no-title' as const }
   }
@@ -576,20 +642,16 @@ export async function enrichMountedRoms(library: Library, retryErrors = true, op
         isNull(romTable.userId),
         isNotNull(romTable.mountedSource),
         sql`json_extract(${romTable.mountedSource}, '$.available') = 1`,
-        sql`(
-          json_extract(${romTable.mountedSource}, '$.metadata') IN ('pending', 'disabled')
-          OR (${retryErrors ? 1 : 0} = 1 AND
-            json_extract(${romTable.mountedSource}, '$.metadata') = 'error'
-            AND coalesce(json_extract(${romTable.mountedSource}, '$.metadataAttemptedAt'), 0) < ${Date.now() - 300_000}
-          )
-        )`,
+        getUngroupedRomCondition(library),
+        pendingMountedMetadata(retryErrors),
       ),
     )
     .orderBy(sql`CASE WHEN json_extract(${romTable.mountedSource}, '$.metadata') = 'error' THEN 1 ELSE 0 END`)
     .limit(50)
+  const job: EnrichmentOptions = { ...options, catalogs: new Map() }
   for (const rom of pending) {
     try {
-      await enrichMountedRom(library, rom, options)
+      await enrichMountedRom(library, rom, job)
     } catch {
       // Each failed attempt is persisted without discarding earlier metadata or cached digests.
     }

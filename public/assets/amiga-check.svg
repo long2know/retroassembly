@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 123 103">
+  <title>Amiga</title>
+  <defs>
+    <linearGradient id="down" x2="1" y2="1">
+      <stop stop-color="#6639b4"/>
+      <stop offset=".5" stop-color="#3868c7"/>
+      <stop offset="1" stop-color="#08766d"/>
+    </linearGradient>
+    <linearGradient id="up" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#56ceb2"/>
+      <stop offset=".28" stop-color="#badd59"/>
+      <stop offset=".46" stop-color="#ffdb25"/>
+      <stop offset=".76" stop-color="#f34830"/>
+      <stop offset="1" stop-color="#af0b40"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#fff" stroke-opacity=".65" stroke-width="1.5" stroke-linejoin="round" paint-order="stroke">
+    <path id="fold" fill="url(#down)" d="M3 64h10q1 0 2 1.5L37 101H26q-2 0-3-1.5L2 66q-1.2-2 1-2Z"/>
+    <use href="#fold" x="21"/>
+    <path id="tick" fill="url(#up)" d="M25 101 87 3.5Q88 2 89 2h10q1.7 0 .7 1.6L39 99.5q-1 1.5-2 1.5Z"/>
+    <use href="#tick" x="21"/>
+  </g>
+</svg>
