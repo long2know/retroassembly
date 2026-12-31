@@ -13,18 +13,17 @@ native saves.
 | `RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY`         | `false` | Hide uploaded games and reject new ROM uploads while mounted sources are enabled.                                                                              |
 | `RETROASSEMBLY_RUN_TIME_SHARED_ROM_DIRECTORY`        | empty   | Required absolute, existing ROM root when enabled.                                                                                                             |
 | `RETROASSEMBLY_RUN_TIME_SHARED_BIOS_DIRECTORY`       | empty   | Optional absolute, existing BIOS root.                                                                                                                         |
-| `RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY`    | empty   | Optional absolute, existing ES-DE `gamelists` root.                                                                                                            |
-| `RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY`        | empty   | Optional absolute, existing ES-DE `downloaded_media` root.                                                                                                     |
+| `RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY`    | empty   | Optional absolute `gamelists` root outside app data. If unset, only `esde-gamelists` directly under the configured data directory is checked.                  |
+| `RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY`        | empty   | Optional absolute `downloaded_media` root. If unset, only `/app/emulation/storage/downloaded_media` is checked.                                                |
 | `RETROASSEMBLY_RUN_TIME_SHARED_ROM_SCAN_INTERVAL`    | `300`   | Initial seconds between completed scans (`0` to `86400`); `0` is manual-only after startup. Persisted app settings take precedence after first initialization. |
 | `RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED` | `true`  | Allow provider identification and cover caching. `false` disables automatic and explicit provider requests; manual metadata/art editing still works.           |
 
-Use separate read-only mounts for the configured sources. Writable data and storage roots retain
-their upstream runtime settings and must be disjoint from each source, including
+Use read-only mounts for explicit sources. Writable data and storage roots retain
+their upstream runtime settings and must be disjoint from each explicit source, including
 canonical/symlink-resolved paths. Explicit missing, unreadable, overlapping, or
 invalid roots fail startup before database migrations/storage creation. Sources
 are never created, renamed, chmodded, chowned, or written by the application.
-Leave native saves/storage unmounted unless separately implementing their format
-and ownership contracts.
+Never configure native saves or mixed emulator storage as a scan root.
 
 The scanner recognizes existing upstream platforms case-insensitively, with
 ES-DE aliases including `mastersystem` → `sms`, `megadrive`/`md` → `genesis`,
@@ -43,21 +42,36 @@ in different aliased system directories cannot select the wrong game.
 
 ### ES-DE gamelists and media
 
-On Linux/Node, mount **either or both** ES-DE directories read-only. You can
-start with `downloaded_media` and add `gamelists` later. See the
-[optional Compose files and paths](../deploy/README.md#optional-es-de-sources).
-Leave both variables unset for the original behavior. These sources never add
-games: only the ROM scanner does that. They work for **every mounted platform**,
-not uploads or Workers.
+On Linux/Node, keep `/app/data`, `/app/roms` and `/app/bios` unchanged. Add
+one read-only `Emulation` bind at `/app/emulation` for media. A gamelist
+copy in existing app data needs no additional bind or environment variable.
+See the [four-bind Compose example](../deploy/README.md#optional-es-de-sources).
+These sources never add games: only the ROM scanner does that. They work for
+**every mounted platform**, not uploads or Workers.
+
+When mounted libraries are enabled, Node checks two independent locations at startup:
+
+- `${RETROASSEMBLY_RUN_TIME_DATA_DIRECTORY}/esde-gamelists/<system>/gamelist.xml`
+  (normally `/app/data/esde-gamelists/<system>/gamelist.xml` in Docker).
+  Only this implicit direct child may be inside writable app data. The
+  application treats it as read-only and does not serve the XML.
+- `/app/emulation/storage/downloaded_media`. No sibling directories under
+  the Emulation bind are searched.
+
+Each explicit source takes precedence over its corresponding default and
+must pass full startup validation. A missing, unreadable, linked or otherwise
+unsafe default is ignored. Neither default directory is created, and neither
+may overlap managed storage. The app-data root itself must still exist.
+Restart after adding a previously absent source.
 
 For example, a ROM and matching files might look like this:
 
 ```text
-roms/amiga600/Flight/Beacon (1989)[cr Group].adz
-gamelists/amiga600/gamelist.xml
-downloaded_media/amiga600/covers/Flight/Beacon (1989)[cr Group].png
-downloaded_media/amiga600/videos/Flight/Beacon (1989)[cr Group].mp4
-downloaded_media/amiga600/manuals/Flight/Beacon (1989)[cr Group].pdf
+/app/roms/amiga600/Flight/Beacon (1989)[cr Group].adz
+/app/data/esde-gamelists/amiga600/gamelist.xml
+/app/emulation/storage/downloaded_media/amiga600/covers/Flight/Beacon (1989)[cr Group].png
+/app/emulation/storage/downloaded_media/amiga600/videos/Flight/Beacon (1989)[cr Group].mp4
+/app/emulation/storage/downloaded_media/amiga600/manuals/Flight/Beacon (1989)[cr Group].pdf
 ```
 
 ```xml

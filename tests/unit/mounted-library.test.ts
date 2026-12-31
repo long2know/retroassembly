@@ -251,6 +251,13 @@ async function fixture(
   esde: { gamelists?: boolean; media?: boolean } = {},
 ) {
   const root = path.resolve('tests/.mounted-library-fixtures', randomUUID())
+  const { resolve } = path
+  t.mock.method(path, 'resolve', (...segments: string[]) => {
+    const absolute = resolve(...segments)
+    return absolute === '/app/emulation/storage/downloaded_media'
+      ? path.join(root, 'emulation/storage/downloaded_media')
+      : absolute
+  })
   const connections: ReturnType<typeof createDrizzle>['library'][] = []
   t.after(async () => {
     setMountedLibrary(undefined)
@@ -445,6 +452,165 @@ function game(path: string, name: string) {
 }
 
 await describe('optional ES-DE sources', async () => {
+  await it('resolves same-name titles and covers by original folder across all mounted platforms and aliases', async (t) => {
+    const systems = [...Object.keys(platformMap), 'mame', 'fbneo', 'md', 'ps1']
+    const files: Record<string, string | Uint8Array> = {}
+    const cover = syntheticCover()
+    const media = 'emulation/storage/downloaded_media'
+    for (const system of systems) {
+      const platform = resolveMountedPlatform(system)
+      assert.ok(platform)
+      const extensions = platformMap[platform].fileExtensions
+      const file = `Shelf/Signal${extensions.includes('.zip') ? '.zip' : extensions[0]}`
+      files[`roms/${system}/${file}`] = system
+      files[`data/esde-gamelists/${system}/gamelist.xml`] = gamelist(game(`./${file}`, `Signal for ${system}`))
+      files[`${media}/${system}/covers/Shelf/Signal.png`] = Buffer.concat([cover, Buffer.from(system)])
+    }
+    const f = await fixture(t, files)
+    const { roms } = await f.list()
+    const bySystem = new Map(roms.map((rom) => [rom.mountedSource?.path.split('/')[0], rom]))
+    assert.equal(roms.length, systems.length)
+    for (const system of systems) {
+      const rom = bySystem.get(system)
+      assert.equal(rom?.gameName, `Signal for ${system}`, system)
+      assert.equal(rom?.platform, resolveMountedPlatform(system), system)
+      const id = rom?.mountedSource?.esde?.media?.find(({ kind }) => kind === 'covers')?.fileId
+      assert.ok(id, system)
+      const response = await expectStatus(f.request(`/files/${encodeURIComponent(id)}`), 200)
+      assert.deepEqual(
+        Buffer.from(await response.arrayBuffer()),
+        files[`${media}/${system}/covers/Shelf/Signal.png`],
+        system,
+      )
+    }
+  })
+
+  await it('uses only the conventional Emulation media child, unless an explicit directory wins', async (t) => {
+    const cover = syntheticCover()
+    const f = await fixture(t, {
+      'downloaded_media/nes/covers/One.png': syntheticCover(2),
+      'emulation/downloaded_media/nes/miximages/One.png': cover,
+      'emulation/gamelists/nes/gamelist.xml': gamelist(game('One.nes', 'Ignored')),
+      'emulation/roms/nes/Other.nes': 'not the configured ROM root',
+      'emulation/storage/downloaded_media/nes/covers/One.png': cover,
+      'emulation/storage/saves/nes/screenshots/One.png': cover,
+      'roms/nes/One.nes': 'mounted ROM',
+    })
+    const conventional = path.join(f.root, 'emulation/storage/downloaded_media')
+    assert.equal(f.configuration.esdeMedia?.directory, conventional)
+    assert.equal(f.configuration.esdeGamelists, undefined)
+    await assert.rejects(stat(path.join(f.data, 'esde-gamelists')), { code: 'ENOENT' })
+    assert.equal(f.configuration.roms.directory, f.roms)
+    assert.equal(f.configuration.bios?.directory, f.bios)
+    const { roms } = await f.list()
+    assert.equal(roms.length, 1)
+    assert.equal(roms[0].gameName, null)
+    const media = roms[0].mountedSource?.esde?.media
+    assert.ok(media)
+    assert.deepEqual(
+      media.map((item) => item.kind),
+      ['covers'],
+    )
+    const response = await expectStatus(f.request(`/files/${encodeURIComponent(media[0].fileId)}`), 200)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), cover)
+
+    const explicit = path.join(f.root, 'downloaded_media')
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = explicit
+    const configured = await getMountedConfiguration()
+    assert.equal(configured?.esdeMedia?.directory, explicit)
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = path.join(f.root, 'missing')
+    await assert.rejects(getMountedConfiguration(), { code: 'ENOENT' })
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY = ''
+
+    async function expectNoMedia() {
+      const configuration = await getMountedConfiguration()
+      assert.equal(configuration?.roms.directory, f.roms)
+      assert.equal(configuration?.esdeMedia, undefined)
+    }
+    const offline = path.join(f.root, 'offline')
+    await rename(conventional, offline)
+    await expectNoMedia()
+    await symlink(offline, conventional)
+    await expectNoMedia()
+    await rm(conventional)
+    await rename(offline, conventional)
+    process.env.RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY = conventional
+    await expectNoMedia()
+  })
+
+  await it('uses a copied app-data gamelist with the Emulation bind, without serving XML or blocking catalog and storage writes', async (t) => {
+    const f = await fixture(t, {
+      'data/esde-gamelists/atari7800/gamelist.xml': gamelist(game('./Signal.a78', 'Copper beacon')),
+      'emulation/storage/downloaded_media/atari7800/covers/Signal.png': syntheticCover(),
+      'roms/atari7800/Signal.a78': 'mounted cartridge',
+    })
+    const root = path.join(f.data, 'esde-gamelists')
+    assert.equal(f.configuration.esdeGamelists?.directory, root)
+    const before = await sourceSnapshot(root)
+    const {
+      roms: [rom],
+    } = await f.list()
+    assert.equal(rom.gameName, 'Copper beacon')
+    assert.equal(rom.mountedSource?.esde?.media?.[0].kind, 'covers')
+    const search = romListResponse.parse(await savedJson(f.request('/roms/search?query=beacon')))
+    assert.equal(search.roms[0].id, rom.id)
+    const relative = 'atari7800/gamelist.xml'
+    await expectStatus(f.request(`/files/${encodeURIComponent(`esde-gamelists/${relative}`)}`), 404)
+    await assert.rejects(createFilesystemStorage(root).delete(relative), /overlaps/u)
+    await assert.rejects(
+      createFilesystemStorage(f.data).put(`esde-gamelists/${relative}`, new Blob(['changed'])),
+      /overlaps/u,
+    )
+    const storage = createFilesystemStorage(f.storage)
+    await storage.put('attachments/example', new Blob(['stored']))
+    assert.equal(await readFile(path.join(f.storage, 'attachments/example'), 'utf8'), 'stored')
+
+    const mounted = enableFixtureMetadata(f)
+    await mounted.scan()
+    const provider = t.mock.method(globalThis, 'fetch', () =>
+      Promise.resolve(
+        new Response(syntheticCatalog('atari7800'), { headers: { 'Content-Type': 'application/octet-stream' } }),
+      ),
+    )
+    const matches = await savedJson(f.request(`/roms/${rom.id}/match?query=copper`))
+    const { candidates } = z.object({ candidates: z.array(z.object({ name: z.string() })) }).parse(matches)
+    assert.ok(candidates.some((entry) => entry.name.startsWith('Copper Circuit')))
+    assert.equal(provider.mock.callCount(), 1)
+    const entries = await readdir(f.data)
+    assert.ok(!entries.some((entry) => entry.endsWith('.rdb')))
+    assert.deepEqual(await sourceSnapshot(root), before)
+  })
+
+  await it('limits the data exception to the implicit non-linked gamelist child outside managed storage', async (t) => {
+    const f = await fixture(t, {
+      'data/esde-gamelists/nes/gamelist.xml': gamelist(game('One.nes', 'Local')),
+      'gamelists/nes/gamelist.xml': gamelist(game('One.nes', 'Explicit')),
+      'roms/nes/One.nes': 'mounted ROM',
+    })
+    const root = path.join(f.data, 'esde-gamelists')
+    const explicit = path.join(f.root, 'gamelists')
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY = explicit
+    const configured = await getMountedConfiguration()
+    assert.equal(configured?.esdeGamelists?.directory, explicit)
+    for (const directory of [root, f.data, f.storage]) {
+      process.env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY = directory
+      await assert.rejects(getMountedConfiguration(), /overlaps/u)
+    }
+    process.env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY = ''
+    for (const directory of [root, f.data, path.join(root, 'files')]) {
+      process.env.RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY = directory
+      const blocked = await getMountedConfiguration()
+      assert.ok(blocked)
+      assert.equal(blocked.esdeGamelists, undefined)
+    }
+    process.env.RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY = f.storage
+    await rename(root, path.join(f.data, 'other'))
+    await symlink(explicit, root)
+    const linked = await getMountedConfiguration()
+    assert.ok(linked)
+    assert.equal(linked.esdeGamelists, undefined)
+  })
+
   await it('projects only seven public fields offline, filters before pagination and preserves deliberate edits', async (t) => {
     const network = t.mock.method(globalThis, 'fetch', () => assert.fail('Local scans must be offline'))
     const stem = 'Airborne Ranger (1988)(MicroProse)[cr ESI][t +3 Tristar]'

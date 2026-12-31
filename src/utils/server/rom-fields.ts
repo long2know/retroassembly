@@ -1,5 +1,5 @@
 import { getTableColumns, sql } from 'drizzle-orm'
-import { getRunTimeEnv, isMountedLibraryEnabled } from '#@/constants/env.ts'
+import { isMountedLibraryEnabled } from '#@/constants/env.ts'
 import type { MountedMetadataField } from '#@/constants/mounted-library.ts'
 import { romTable } from '#@/databases/schema.ts'
 
@@ -39,7 +39,5 @@ const displayed = {
 }
 
 export function getDisplayedRomFields() {
-  return isMountedLibraryEnabled() && getRunTimeEnv().RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY
-    ? displayed
-    : stored
+  return isMountedLibraryEnabled() ? displayed : stored
 }

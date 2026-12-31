@@ -136,11 +136,8 @@ export async function getMountedConfiguration(): Promise<MountedConfiguration | 
     throw new Error('Mounted ROM and BIOS directories must be disjoint')
   }
   const sources = bios ? [roms, bios] : [roms]
-  async function esdeRoot(directory: string) {
-    if (!directory) {
-      return
-    }
-    const root = await validateMountedRoot(directory, writableDirectories)
+  async function esdeRoot(directory: string, writable = writableDirectories) {
+    const root = await validateMountedRoot(directory, writable)
     if (root.directory !== path.resolve(directory)) {
       throw new Error('Symbolic links are not allowed in ES-DE source directories')
     }
@@ -156,10 +153,26 @@ export async function getMountedConfiguration(): Promise<MountedConfiguration | 
     sources.push(root)
     return root
   }
+  async function conventionalRoot(directory: string, writable = writableDirectories) {
+    try {
+      return await esdeRoot(directory, writable)
+    } catch {
+      // An absent or unsafe conventional child is not an explicitly configured source.
+    }
+  }
+  const gamelists = env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY
+  const media = env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY
+  // Only this exact non-symlink child may be inside app data, never inside managed storage.
+  const esdeGamelists = gamelists
+    ? await esdeRoot(gamelists)
+    : await conventionalRoot(path.resolve(dataDirectory, 'esde-gamelists'), [storageDirectory])
+  const esdeMedia = media
+    ? await esdeRoot(media)
+    : await conventionalRoot(path.resolve('/app/emulation', 'storage/downloaded_media'))
   return {
     bios,
-    esdeGamelists: await esdeRoot(env.RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY),
-    esdeMedia: await esdeRoot(env.RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY),
+    esdeGamelists,
+    esdeMedia,
     metadataEnabled: env.RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED === 'true',
     roms,
     scanInterval,

@@ -1,11 +1,9 @@
 services:
   retroassembly:
-    environment:
-      RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY: /app/esde/downloaded_media
     volumes:
       - type: bind
-        source: ${RETROASSEMBLY_ESDE_MEDIA_SOURCE:?Set RETROASSEMBLY_ESDE_MEDIA_SOURCE to the existing ES-DE downloaded_media directory}
-        target: /app/esde/downloaded_media
+        source: ${RETROASSEMBLY_EMULATION_SOURCE:?Set RETROASSEMBLY_EMULATION_SOURCE to the existing Emulation directory}
+        target: /app/emulation
         read_only: true
         bind:
           create_host_path: false
