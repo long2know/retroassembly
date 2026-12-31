@@ -20,7 +20,7 @@ test('filters an authenticated console grid without changing global search or ot
 
   const grid = page.locator('main .game-entry')
   const main = page.getByRole('main')
-  const input = main.getByRole('textbox', { exact: true, name: 'Filter games' })
+  const input = main.getByRole('searchbox', { exact: true, name: 'Filter games' })
   const lastGame = grid.and(page.getByTitle(`Homebrew/${syntheticFilterLastRomName}`, { exact: true }))
   const clear = main.getByRole('button', { exact: true, name: 'Clear game filter' })
   const noMatches = main.getByRole('status').filter({ hasText: 'No games match this filter.' })
@@ -36,7 +36,11 @@ test('filters an authenticated console grid without changing global search or ot
   }
 
   await page.goto(nesPath)
+  await expect(input).toHaveAttribute('type', 'search')
+  await expect(input).toHaveAttribute('name', 'platform-game-search')
+  await expect(input).toHaveAttribute('autocomplete', 'off')
   await expect(input).toHaveValue('')
+  await expect(clear).toHaveCount(0)
   await expect(grid).toHaveCount(100)
   await expect(lastGame).toHaveCount(0)
   await main.getByRole('link', { exact: true, name: '2' }).click()
@@ -57,6 +61,8 @@ test('filters an authenticated console grid without changing global search or ot
   await input.pressSequentially('e')
   await input.press('ArrowRight')
   await expect(input).toHaveValue('CafÉ comet')
+  await expect(clear).toBeVisible()
+  await input.press('Enter')
   await expectNesQuery({ filter: 'CafÉ comet' })
   await expect(grid).toHaveCount(1)
   await expect(lastGame.getByText('Café Comet', { exact: true })).toBeVisible()
@@ -95,6 +101,7 @@ test('filters an authenticated console grid without changing global search or ot
   await clear.click()
   await expectNesQuery({})
   await expect(input).toHaveValue('')
+  await expect(clear).toHaveCount(0)
   await expect(input).toBeFocused()
   await expect(grid).toHaveCount(100)
 
@@ -180,6 +187,6 @@ test('filters an authenticated console grid without changing global search or ot
   await expect(lastGame).toBeVisible()
 
   await page.goto(`${basePath}/demo/platform/nes?filter=Filter+Shelf`)
-  await expect(input).toHaveCount(0)
+  await expect(main.getByLabel('Filter games', { exact: true })).toHaveCount(0)
   await expect(grid.first()).toBeVisible()
 })

@@ -307,7 +307,7 @@
   "nav.settings": "設定",
   "platform.n64": "Nintendo 64",
   "platform.n64Note": "64ビットの中央処理装置にちなんで名付けられ、1996年6月に日本、1996年9月に北米、1997年3月にヨーロッパとオーストラリア、1997年9月にフランス、1997年12月にブラジルで発売されました。\n第五世代ゲーム機として、N64は主にPlayStationやセガサターンと競合しました。Nintendo 64は3つのゲームとともに発売されました：Super Mario 64とPilotwings 64（全世界で発売）、そして最強羽生将棋（日本国内のみ発売）。\nN64は2001年11月にMiniDVDベースのGameCubeに引き継がれましたが、N64本体は2003年後半にシステムが終了するまで販売され続けました。",
-  "platform.amiga": "Commodore Amiga",
+  "platform.amiga": "Amiga",
   "platform.amigaCD32Note": "CD32 モードを使用するのは ISO/CHD のみです。必要な CD32 ROM 2 個を使った起動は未検証です。その他の形式では Amiga モード（auto では A1200）を使用します。",
   "platform.amigaNote": "Amiga は1985年にコモドールが発表したコンピューターです。Kickstart ROM がない場合、PUAE は内蔵の AROS を使用します。一部のゲームには対応する Kickstart ROM が必要です。",
   "platform.arcade": "アーケードゲーム",

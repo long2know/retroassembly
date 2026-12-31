@@ -307,7 +307,7 @@
   "nav.settings": "Paramètres",
   "platform.n64": "Nintendo 64",
   "platform.n64Note": "Nommée d'après son processeur central 64 bits, elle est sortie en juin 1996 au Japon, en septembre 1996 en Amérique du Nord, en mars 1997 en Europe et en Australie, en septembre 1997 en France et en décembre 1997 au Brésil.\nFaisant partie de la cinquième génération de consoles, la N64 était principalement en concurrence avec la PlayStation et la Sega Saturn. La Nintendo 64 a été lancée avec trois jeux : Super Mario 64 et Pilotwings 64, sortis dans le monde entier ; et Saikyo Habu Shogi, sorti uniquement au Japon.\nBien que la N64 ait été remplacée par la GameCube à base de MiniDVD en novembre 2001, les consoles N64 sont restées disponibles jusqu'à l'arrêt du système fin 2003.",
-  "platform.amiga": "Commodore Amiga",
+  "platform.amiga": "Amiga",
   "platform.amigaCD32Note": "Seuls les formats ISO/CHD utilisent le mode CD32. Le démarrage avec les deux ROM CD32 requises n’a pas été vérifié. Les autres formats utilisent le mode Amiga (A1200 avec auto).",
   "platform.amigaNote": "Commodore a présenté l’Amiga en 1985. En l’absence de ROM Kickstart, PUAE utilise le système AROS intégré. Certains jeux nécessitent une ROM Kickstart adaptée.",
   "platform.arcade": "Jeu vidéo d'arcade",

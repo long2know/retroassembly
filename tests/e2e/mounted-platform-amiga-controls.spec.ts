@@ -281,13 +281,26 @@ test('one ES-DE Amiga card boots ZIPs in M3U order, signals DF0 live and restore
 
   await page.setViewportSize({ height: 960, width: 1440 })
   await page.goto(`${base}/library/platform/amiga`)
+  const main = page.getByRole('main')
+  const sidebar = page.locator('.sidebar-link.active')
+  await expect(sidebar).toHaveText('Amiga')
+  await expect(main.getByText('Commodore', { exact: true })).toBeVisible()
   const cards = page.locator('main .game-entry')
   await expect(cards).toHaveCount(syntheticAmigaRomCount)
-  await page.getByRole('main').getByRole('textbox', { name: 'Filter games' }).fill('.m3u')
+  await main.getByRole('searchbox', { exact: true, name: 'Filter games' }).fill('.m3u')
   await expect(cards).toHaveCount(3)
   const orbit = cards.and(page.getByTitle(/^Orbit\.m3u\//u))
   await expect(orbit).toHaveCount(1)
   await expect(orbit.getByText('Orbit', { exact: true })).toBeVisible()
+  const banner = main.getByRole('heading', { exact: true, level: 1, name: 'Amiga' }).getByRole('img')
+  for (const [image, asset] of [
+    [sidebar.getByAltText('Amiga', { exact: true }), 'amiga-check.svg'],
+    [banner, 'amiga-wordmark.svg'],
+    [cards.getByAltText('Controls', { exact: true }), 'amiga-check.svg'],
+  ] as const) {
+    await expect(image).toHaveAttribute('src', `${base}/assets/${asset}`)
+    await image.evaluate((element: HTMLImageElement) => element.decode())
+  }
   await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('amiga-esde-grid.png') })
   await orbit.click()
   await page.getByRole('button', { exact: true, name: 'Start' }).click({ timeout: 90_000 })

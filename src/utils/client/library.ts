@@ -76,7 +76,7 @@ export function getRomLibretroThumbnail(
 
 function platformAsset(platform: string, group: string, extension: string) {
   if (platform === 'amiga') {
-    return withBasePath(group === 'logos' ? '/assets/amiga-banner.svg' : '/assets/amiga.svg')
+    return withBasePath(group === 'logos' ? '/assets/amiga-wordmark.svg' : '/assets/amiga-check.svg')
   }
   return getCDNUrl('arianrhodsandlot/retroassembly-assets', `platforms/${group}/${platform}.${extension}`)
 }

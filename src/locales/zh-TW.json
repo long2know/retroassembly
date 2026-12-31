@@ -307,7 +307,7 @@
   "nav.settings": "設定",
   "platform.n64": "Nintendo 64",
   "platform.n64Note": "以其64位元中央處理器命名，於1996年6月在日本、1996年9月在北美、1997年3月在歐洲和澳洲、1997年9月在法國、1997年12月在巴西發行。\n作為第五代遊戲機的一部分，N64主要與PlayStation和SEGA Saturn競爭。Nintendo 64首發時推出了三款遊戲：全球發行的《超級瑪利歐64》和《飛行俱樂部64》，以及僅在日本發行的《最強羽生將棋》。\n雖然N64於2001年11月被基於MiniDVD的GameCube取代，但N64主機一直銷售到2003年底系統停產為止。",
-  "platform.amiga": "Commodore Amiga",
+  "platform.amiga": "Amiga",
   "platform.amigaCD32Note": "僅 ISO/CHD 使用 CD32 模式。尚未驗證以所需的兩個 CD32 ROM 開機。其他格式使用 Amiga 模式（auto 時為 A1200）。",
   "platform.amigaNote": "Commodore 於 1985 年推出了 Amiga。若沒有 Kickstart ROM，PUAE 會使用內建的 AROS。部分遊戲需要對應的 Kickstart ROM。",
   "platform.arcade": "街機",

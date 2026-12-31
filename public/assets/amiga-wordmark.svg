@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 308 103">
+  <title>Amiga</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      #wordmark { fill: #f6f7fc }
+    }
+  </style>
+  <defs>
+    <linearGradient id="down" x2="1" y2="1">
+      <stop stop-color="#6639b4"/>
+      <stop offset=".5" stop-color="#3868c7"/>
+      <stop offset="1" stop-color="#08766d"/>
+    </linearGradient>
+    <linearGradient id="up" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#56ceb2"/>
+      <stop offset=".28" stop-color="#badd59"/>
+      <stop offset=".46" stop-color="#ffdb25"/>
+      <stop offset=".76" stop-color="#f34830"/>
+      <stop offset="1" stop-color="#af0b40"/>
+    </linearGradient>
+  </defs>
+  <path id="fold" fill="url(#down)" d="M3 64h11q1 0 2 1.5L38 101H26q-2 0-3-1.5L2 66q-1.2-2 1-2Z"/>
+  <use href="#fold" x="18"/>
+  <path id="tick" fill="url(#up)" d="M25 101 87 3.5Q88 2 89 2h11q1.7 0 .7 1.6L40 99.5q-1 1.5-2 1.5Z"/>
+  <use href="#tick" x="18"/>
+  <g id="wordmark" fill="#121827">
+    <path id="a" fill-rule="evenodd" d="M80 97a1.6 1.6 0 0 1 0-3.2h1.5q2.7 0 4.8-3.4L110.6 51c1.8-3 5.6-2 5.9 1l2.7 38.3q.3 3.5 3.3 3.5a1.6 1.6 0 0 1 0 3.2H104a1.6 1.6 0 0 1 0-3.2h1q3.3 0 3-3.5l-.6-9.8H96L89.5 91q-1.7 2.8 2 2.8a1.6 1.6 0 0 1 0 3.2ZM98 77.2h9.1l-.9-13Z"/>
+    <path d="M128 97a1.6 1.6 0 0 1 0-3.2h1.3q2.6 0 3.7-3.8l9.5-33q1.1-3.8-2-3.8h-1a1.6 1.6 0 0 1 0-3.2H152q1.7 0 1.8 1.8l2.2 30.3 19.5-31q.8-1.1 2-1.1H192a1.6 1.6 0 0 1 0 3.2h-1.3q-2.8 0-4 3.8l-9.5 33q-1.1 3.8 2 3.8h1a1.6 1.6 0 0 1 0 3.2h-20a1.6 1.6 0 0 1 0-3.2h1.4q2.7 0 3.8-3.8l9.1-31.5-23 36.9q-1 1.6-3 1.6-2.7 0-3-2.8l-1.8-29.6-7.4 25.4q-1.1 3.8 2.3 3.8h.8a1.6 1.6 0 0 1 0 3.2Z"/>
+    <path d="M188 97a1.6 1.6 0 0 1 0-3.2h1.4q2.8 0 3.9-3.8l9.6-33q1-3.8-2-3.8h-1a1.6 1.6 0 0 1 0-3.2H220a1.6 1.6 0 0 1 0 3.2h-1.3q-2.8 0-4 3.8l-9.5 33q-1.1 3.8 2 3.8h1a1.6 1.6 0 0 1 0 3.2Z"/>
+    <path d="M240.5 97C222.5 97 214 88.5 217.5 73.3 220.5 60.2 240.8 50 256.6 50q6.1 0 8.5 1 1.8.6 1.3 2.3l-2.2 7.5c-.9 2.5-4.8 1.8-4.4-1l.2-3.3q.3-3.8-3.8-3.5c-13.1.4-25.8 12.2-27.1 25.8-.6 8.5 3.8 15.2 11.7 15.2q2.6 0 3.2-2.6l2.4-7.6q.9-3.3-2-3.3h-1a1.6 1.6 0 0 1 0-3.2h20a1.6 1.6 0 0 1 0 3.2H262q-2.8 0-3.9 3.7l-2.6 8.6q-1.2 4.2-7.3 4.2Z"/>
+    <use href="#a" x="182"/>
+  </g>
+</svg>
