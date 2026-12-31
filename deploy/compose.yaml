@@ -1,3 +1,4 @@
+# Optional read-only ES-DE sources: add compose.esde-media.yaml and/or compose.esde-gamelists.yaml with -f.
 services:
   retroassembly:
     image: ${RETROASSEMBLY_IMAGE:-ghcr.io/long2know/retroassembly:latest}

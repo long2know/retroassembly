@@ -4,6 +4,7 @@ import { and, count, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { getRunTimeEnv } from '#@/constants/env.ts'
 import {
+  esdeFilePrefix,
   getMountedCatalogPlatform,
   getMountedFormat,
   hasMountedCatalogScope,
@@ -18,7 +19,9 @@ import {
 import { platformMap, type PlatformName } from '#@/constants/platform.ts'
 import { mountedLibrarySettingsTable, romTable, statusEnum } from '#@/databases/schema.ts'
 import type { createDrizzle } from './drizzle.ts'
+import { getEsdeFileId, readEsdeMedia, type IndexedEsdeMedia } from './esde-media.ts'
 import type { MountedCatalogLoads } from './mounted-catalog.ts'
+import { scanEsde } from './mounted-esde.ts'
 import {
   assertMountedRootAvailable,
   canonicalLocation,
@@ -51,6 +54,7 @@ import {
 } from './mounted-playlist.ts'
 import { pendingMountedMetadata } from './mounted-provider.ts'
 import { getUngroupedRomCondition } from './rom-access.ts'
+import { getDisplayedRomFields } from './rom-fields.ts'
 
 type Library = ReturnType<typeof createDrizzle>['library']
 type ScanSnapshot = Omit<
@@ -122,6 +126,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
   let metadata: MountedMetadataProgress = { errors: 0, processed: 0, running: false, total: 0 }
   let bioses: Partial<Record<PlatformName, MountedBios[]>> = {}
   let biosFiles = new Map<string, { path: string; revision: string }>()
+  let esdeFiles = new Map<string, IndexedEsdeMedia>()
   let playlistZips = new Map<string, boolean>()
   let scanning: Promise<MountedScanStatus> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -233,6 +238,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
         discovered.set(fileId, { fileName: segments.join('/'), platform, size, source })
       }
       const inspectedZips = await inspectMountedPlaylists(configuration.roms, discovered, playlistZips)
+      const discoveredMedia = await scanEsde(configuration, discovered, warnings)
       const discoveredBios = await discoverBios(warnings)
       await assertMountedRootAvailable(configuration.roms)
       if (configuration.bios) {
@@ -274,7 +280,8 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
             previous.playlist?.revision !== item.source.playlist?.revision ||
             previous.playlistIssue?.code !== item.source.playlistIssue?.code ||
             previous.playlistIssue?.line !== item.source.playlistIssue?.line
-          if (replaced || !previous.available || compatibilityChanged) {
+          const esdeChanged = JSON.stringify(previous.esde) !== JSON.stringify(item.source.esde)
+          if (replaced || !previous.available || compatibilityChanged || esdeChanged) {
             const staleIdentification =
               previous.unsupportedReason &&
               !item.source.unsupportedReason &&
@@ -287,6 +294,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
                 : {
                     ...previous,
                     available: true,
+                    esde: item.source.esde,
                     groupedBy: item.source.groupedBy,
                     pbpEndPatch: item.source.pbpEndPatch,
                     playlist: item.source.playlist,
@@ -326,7 +334,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
           if (rom.mountedSource?.available && !discovered.has(rom.fileId)) {
             transaction
               .update(romTable)
-              .set({ mountedSource: { ...rom.mountedSource, available: false } })
+              .set({ mountedSource: { ...rom.mountedSource, available: false, esde: undefined } })
               .where(eq(romTable.id, rom.id))
               .run()
           }
@@ -335,6 +343,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       })
       bioses = discoveredBios.mapped
       biosFiles = discoveredBios.files
+      esdeFiles = discoveredMedia
       playlistZips = inspectedZips
       const finishedAt = new Date().toISOString()
       status = {
@@ -381,18 +390,30 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
   }
 
   function listHiddenGames() {
+    const { gameName } = getDisplayedRomFields()
     return library
       .select({
         available: sql`json_extract(${romTable.mountedSource}, '$.available') = 1`.mapWith(Boolean),
         fileName: romTable.fileName,
-        gameName: romTable.gameName,
+        gameName,
         id: romTable.id,
         platform: romTable.platform,
       })
       .from(romTable)
       .where(hiddenMountedCondition())
-      .orderBy(sql`coalesce(${romTable.gameName}, ${romTable.fileName})`, romTable.id)
+      .orderBy(sql`coalesce(${gameName}, ${romTable.fileName})`, romTable.id)
       .all()
+  }
+
+  async function assertMountedRevision(source: MountedSource) {
+    if (source.playlist?.inferred) {
+      await currentInferredPlaylist(source)
+    } else {
+      for (const media of [source, ...(source.playlist?.discs ?? [])]) {
+        const { handle } = await openIndexedMountedMedia(configuration.roms, media)
+        await handle.close()
+      }
+    }
   }
 
   async function restoreHiddenGame(id: string) {
@@ -416,14 +437,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     } catch (error) {
       throw new HTTPException(503, { cause: error, message: 'Mounted source unavailable or unsafe; rescan required' })
     }
-    if (playlist?.inferred) {
-      await currentInferredPlaylist(rom.source)
-    } else {
-      for (const media of [rom.source, ...(playlist?.discs ?? [])]) {
-        const { handle } = await openIndexedMountedMedia(configuration.roms, media)
-        await handle.close()
-      }
-    }
+    await assertMountedRevision(rom.source)
     const restored = library
       .update(romTable)
       .set({ status: statusEnum.normal })
@@ -445,7 +459,40 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
     return restored
   }
 
-  async function readFile(id: string, signal?: AbortSignal) {
+  function getIndexedEsdeMedia(id: string) {
+    const root = configuration.esdeMedia
+    const media = esdeFiles.get(id)
+    if (!root || !media || stopped) {
+      return
+    }
+    const source = library
+      .select({ source: romTable.mountedSource })
+      .from(romTable)
+      .where(and(eq(romTable.fileId, media.romFileId), visibleMountedCondition()))
+      .get()?.source
+    if (
+      source?.esde?.media?.some((item) => item.fileId === id && item.kind === media.kind) &&
+      !source.groupedBy &&
+      getMountedFileId('roms', source.path) === media.romFileId &&
+      getEsdeFileId(root, source, media) === id
+    ) {
+      return { media, root, source }
+    }
+  }
+
+  async function readFile(id: string, signal?: AbortSignal, headers?: Headers) {
+    function requireMedia() {
+      const indexed = getIndexedEsdeMedia(id)
+      if (!indexed) {
+        throw new HTTPException(404, { message: 'Mounted media not found' })
+      }
+      return indexed
+    }
+    if (id.startsWith(esdeFilePrefix)) {
+      const { media, root, source } = requireMedia()
+      await assertMountedRevision(source)
+      return await readEsdeMedia(root, media, { assertCurrent: requireMedia, headers, signal })
+    }
     if (!/^mounted\/(?:roms|bios)\/[a-f0-9]{64}$/u.test(id)) {
       throw new HTTPException(400, { message: 'Invalid mounted file ID' })
     }
@@ -851,7 +898,7 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
 
   async function assertWritableDirectory(directory: string) {
     const canonical = await canonicalLocation(directory)
-    for (const root of [configuration.roms, configuration.bios]) {
+    for (const root of [configuration.roms, configuration.bios, configuration.esdeGamelists, configuration.esdeMedia]) {
       if (root && (isContainedPath(root.directory, canonical) || isContainedPath(canonical, root.directory))) {
         throw new Error('Writable storage overlaps a mounted source')
       }
@@ -881,6 +928,9 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
       return structuredClone(bioses[platform] || [])
     },
     getStatus,
+    hasEsdeMedia(id: string) {
+      return Boolean(getIndexedEsdeMedia(id))
+    },
     async identify(rom: typeof romTable.$inferSelect, match: MountedMetadataMatch) {
       if (!networkAllowed()) {
         throw new HTTPException(403, { message: 'Mounted metadata network access is disabled by server policy' })
@@ -892,12 +942,16 @@ export function createMountedLibrary(library: Library, configuration: MountedCon
         await assertMetadataRepairSource(rom)
       }
       const { enrichMountedRom } = await import('./mounted-metadata.ts')
-      return await enrichMountedRom(library, rom, {
+      const updated = await enrichMountedRom(library, rom, {
         ...match,
         manual: true,
         retryArtwork: true,
         root: configuration.roms,
       })
+      if (!updated.mountedSource?.esde?.metadata) {
+        return updated
+      }
+      return library.select(getDisplayedRomFields()).from(romTable).where(eq(romTable.id, updated.id)).get() ?? updated
     },
     listHiddenGames,
     readFile,

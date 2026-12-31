@@ -4,6 +4,7 @@ import { getContext } from 'hono/context-storage'
 import type { PlatformName } from '#@/constants/platform.ts'
 import { favoriteTable, romTable, statusEnum } from '#@/databases/schema.ts'
 import { getRomAccessCondition, getUngroupedRomCondition } from '#@/utils/server/rom-access.ts'
+import { getDisplayedRomFields } from '#@/utils/server/rom-fields.ts'
 
 type SearchRomsReturning = Awaited<ReturnType<typeof searchRoms>>
 export type SearchRoms = SearchRomsReturning['roms']
@@ -23,13 +24,14 @@ const fuseOptions = {
   minMatchCharLength: 1,
   threshold: 0.9,
 }
-const searchableFields = [romTable.fileName, romTable.gameName, romTable.gameDeveloper, romTable.gamePublisher] as const
 
-function createLikeConditions(pattern: string) {
-  return searchableFields.map((field) => like(field, pattern))
-}
+function createSearchConditions(query: string, fields: ReturnType<typeof getDisplayedRomFields>) {
+  function createLikeConditions(pattern: string) {
+    return [fields.fileName, fields.gameName, fields.gameDeveloper, fields.gamePublisher].map((field) =>
+      like(field, pattern),
+    )
+  }
 
-function createSearchConditions(query: string) {
   const conditions = createLikeConditions(`%${query}%`)
   if (query.length > 1) {
     conditions.push(...createLikeConditions(`%${[...query].join('%')}%`))
@@ -69,7 +71,8 @@ export async function searchRoms(
     platform ? eq(romTable.platform, platform) : inArray(romTable.platform, preference.ui.platforms),
   ]
   const trimmedQuery = query.trim().replaceAll(/\s+/gu, ' ')
-  const searchConditions = createSearchConditions(trimmedQuery)
+  const fields = getDisplayedRomFields()
+  const searchConditions = createSearchConditions(trimmedQuery, fields)
   if (searchConditions) {
     conditions.push(searchConditions)
   }
@@ -84,7 +87,7 @@ export async function searchRoms(
   const allRomResultsRaw = await library
     .select({
       isFavorite: sql<boolean>`CASE WHEN ${favoriteTable.id} IS NOT NULL THEN 1 ELSE 0 END`,
-      rom: romTable,
+      rom: fields,
     })
     .from(romTable)
     .leftJoin(favoriteTable, favoriteJoinCondition)

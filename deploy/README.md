@@ -66,8 +66,98 @@ a live `.env`; credentials and personal configuration must never be committed.
 
 Keep the internal directory overrides aligned with their mounts. Writable data/storage
 must not overlap the immutable source directories; invalid configurations fail closed.
-Enrichment is best-effort and requires provider connectivity. Browser emulator cores are
+Provider enrichment is best-effort and requires connectivity. Browser emulator cores are
 downloaded from upstream's pinned CDN URLs; this image is not a fully offline emulator bundle.
+
+### Optional ES-DE sources
+
+The base Compose file needs neither source. Save
+[compose.esde-media.yaml](compose.esde-media.yaml) and/or
+[compose.esde-gamelists.yaml](compose.esde-gamelists.yaml) beside your existing
+`compose.yaml`. Each override adds one read-only bind with `create_host_path: false`
+and sets its own container variable. Keep these directories separate from writable
+app data, the ROMs and the BIOS tree.
+
+| Override  | Existing Linux host directory         | Container variable and path                                              |
+| --------- | ------------------------------------- | ------------------------------------------------------------------------ |
+| Media     | `RETROASSEMBLY_ESDE_MEDIA_SOURCE`     | `RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY=/app/esde/downloaded_media` |
+| Gamelists | `RETROASSEMBLY_ESDE_GAMELISTS_SOURCE` | `RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY=/app/esde/gamelists`    |
+
+For a media-only setup, use the path on the **Docker host** (for example
+`/media/emu/Emulation` rather than a desktop's `/mnt/emu/Emulation`):
+
+```sh
+export RETROASSEMBLY_ESDE_MEDIA_SOURCE=/media/emu/Emulation/storage/downloaded_media
+docker compose --env-file /dev/null -f compose.yaml -f compose.esde-media.yaml config --quiet
+docker compose --env-file /dev/null -f compose.yaml -f compose.esde-media.yaml up -d --no-build
+```
+
+If the desktop gamelists aren't shared, copy **only the contents of `gamelists/`**
+to a separate directory on the Docker host. For example, with existing data at
+`${DOCKER_DATA}/games/retroassembly/data`, use its sibling `esde-gamelists/` so
+`esde-gamelists/nes/gamelist.xml` is directly readable. Don't change your data bind,
+port, `BASE_URL` or authentication settings. To add the copied lists:
+
+```sh
+export RETROASSEMBLY_ESDE_GAMELISTS_SOURCE="$DOCKER_DATA/games/retroassembly/esde-gamelists"
+docker compose --env-file /dev/null -f compose.yaml -f compose.esde-media.yaml -f compose.esde-gamelists.yaml config --quiet
+docker compose --env-file /dev/null -f compose.yaml -f compose.esde-media.yaml -f compose.esde-gamelists.yaml up -d --no-build
+```
+
+Omit `-f compose.esde-media.yaml` for gamelists alone. Use the same selected
+`-f` files on subsequent Compose commands. Remove an override and recreate the
+container to disable it. To pick up changes, update the copy if necessary and
+choose **Settings → ROM / Metadata → Scan ROM folders**. Local enrichment
+works with provider downloads disabled. See [matching and supported media](../docs/mounted-library.md#es-de-gamelists-and-media).
+
+#### Alternative: one read-only Emulation parent
+
+Narrow binds above are recommended. If you prefer a single parent bind,
+**replace** the ROM, BIOS and media binds in your existing service instead
+of stacking the overrides. Merge these settings into the service, retaining
+its image, user, auth and other settings. Example for an existing subpath
+installation with a separate gamelist copy:
+
+```yaml
+services:
+  retroassembly:
+    image: ghcr.io/long2know/retroassembly:latest
+    pull_policy: always
+    user: '1000:1000'
+    environment:
+      BASE_URL: /retroassembly
+      RETROASSEMBLY_RUN_TIME_ENABLE_SHARED_ROM_LIBRARY: 'true'
+      RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY: 'true'
+      RETROASSEMBLY_RUN_TIME_SHARED_ROM_DIRECTORY: /app/emulation/roms
+      RETROASSEMBLY_RUN_TIME_SHARED_BIOS_DIRECTORY: /app/emulation/bios
+      RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY: /app/emulation/storage/downloaded_media
+      RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY: /app/esde/gamelists
+    ports:
+      - '8911:8000'
+    volumes:
+      - type: bind
+        source: ${DOCKER_DATA:?Set DOCKER_DATA}/games/retroassembly/data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /media/emu/Emulation
+        target: /app/emulation
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DOCKER_DATA:?Set DOCKER_DATA}/games/retroassembly/esde-gamelists
+        target: /app/esde/gamelists
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+Until gamelists exist, omit the gamelist variable and final bind. The app only
+scans the named child roots, not sibling saves, tools or other files. A parent
+bind still makes siblings visible to the container; use narrow binds to keep
+them outside the container altogether. Never set a scan root to the parent.
 
 ### Hosting under a path prefix
 
@@ -306,7 +396,7 @@ that selection or scans the source. **Hide empty platforms** changes the view on
 
 The mounted-only **Settings → ROM / Metadata** tab separates these actions:
 
-- **Scan ROM folders** reconciles filenames and source availability. Unchanged paths retain
+- **Scan ROM folders** reconciles filenames, source availability and optional ES-DE data. Unchanged paths retain
   their ROM IDs, private save/history associations, manual metadata and app-owned artwork.
 - **Refresh metadata** explicitly retries identification with the existing upstream providers,
   reusing cached content hashes when the source revision has not changed.

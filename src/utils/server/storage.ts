@@ -119,7 +119,7 @@ export function createStorage() {
     if (!library) {
       throw new HTTPException(503, { message: 'Mounted library is not initialized' })
     }
-    return await library.readFile(id, c.req.raw.signal)
+    return await library.readFile(id, c.req.raw.signal, c.req.raw.headers)
   }
 
   return {

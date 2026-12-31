@@ -1,0 +1,11 @@
+services:
+  retroassembly:
+    environment:
+      RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY: /app/esde/gamelists
+    volumes:
+      - type: bind
+        source: ${RETROASSEMBLY_ESDE_GAMELISTS_SOURCE:?Set RETROASSEMBLY_ESDE_GAMELISTS_SOURCE to the existing ES-DE gamelists directory}
+        target: /app/esde/gamelists
+        read_only: true
+        bind:
+          create_host_path: false

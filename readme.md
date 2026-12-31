@@ -44,6 +44,9 @@ The published target is **linux/amd64**, not a universal platform/core compatibi
 - [Optional Authentik forward auth](deploy/README.md#authentik-forward-auth): proxy-only or split with private local login.
 - [GitHub-hosted source builds, test/publish workflow, manual triggers and safe upstream merges](deploy/README.md#github-hosted-builds-and-publication).
 - [Mounted-library behavior and compatibility limits](docs/mounted-library.md).
+- [Optional ES-DE media and gamelists](deploy/README.md#optional-es-de-sources): mount
+  `downloaded_media`, `gamelists`, or both read-only to fill gaps across mounted platforms,
+  even with provider downloads off.
 - [Experimental Amiga setup](docs/mounted-library.md#commodore-amiga-experimental): scan existing
   ES-DE folders, TOSEC-tagged ZIPs and `.m3u` sets of 2–20 floppies in place, without conversion.
   See the guide for Kickstart, WHDLoad, hardfiles and CD32 limits.

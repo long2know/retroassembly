@@ -11,6 +11,7 @@ import {
   catalogTitles,
   syntheticCover,
 } from './fixtures/synthetic-catalog.ts'
+import { esdeGames, writeSyntheticEsde } from './fixtures/synthetic-esde.ts'
 
 const romSchema = z.object({
   fileName: z.string(),
@@ -22,6 +23,14 @@ const romSchema = z.object({
   libretroGameId: z.string().nullable(),
   platform: z.string(),
   rawGameMetadata: z.record(z.string(), z.unknown()).nullable(),
+})
+
+const esdeMedia = z.object({
+  fileId: z.string().regex(/^mounted\/esde\/[^/]+\.[a-z0-9]+$/u),
+  kind: z.string(),
+})
+const esdeRom = romSchema.pick({ fileName: true, id: true }).extend({
+  mountedSource: z.object({ esde: z.object({ media: z.array(esdeMedia) }) }),
 })
 
 function hash(bytes: Uint8Array) {
@@ -55,67 +64,90 @@ function waitForOrigin(server: ChildProcess, providers: string[]) {
   })
 }
 
+async function withMetadataHost(
+  { basePath, esde = false, root }: { basePath: string; esde?: boolean; root: string },
+  run: (origin: string, providers: string[]) => Promise<void>,
+) {
+  const dataDirectory = path.join(root, 'data')
+  let server: ChildProcess | undefined
+  let logs = ''
+  const providers: string[] = []
+  try {
+    await mkdir(dataDirectory)
+    const host = path.join(root, 'host.mjs')
+    await build({
+      bundle: true,
+      entryPoints: ['tests/e2e/fixtures/mounted-metadata-host.ts'],
+      format: 'esm',
+      outfile: host,
+      packages: 'external',
+      platform: 'node',
+    })
+    server = fork(host, {
+      env: {
+        ...process.env,
+        BASE_URL: basePath,
+        NODE_ENV: 'production',
+        RETROASSEMBLY_RUN_TIME_DATA_DIRECTORY: dataDirectory,
+        RETROASSEMBLY_RUN_TIME_ENABLE_SHARED_ROM_LIBRARY: 'true',
+        RETROASSEMBLY_RUN_TIME_ESDE_GAMELISTS_DIRECTORY: esde ? path.join(root, 'gamelists') : '',
+        RETROASSEMBLY_RUN_TIME_ESDE_MEDIA_DIRECTORY: esde ? path.join(root, 'downloaded_media') : '',
+        RETROASSEMBLY_RUN_TIME_MSLEUTH_FALLBACK_HOST: '',
+        RETROASSEMBLY_RUN_TIME_MSLEUTH_HOST: 'https://metadata.fixture.invalid',
+        RETROASSEMBLY_RUN_TIME_OIDC_CLIENT_ID: '',
+        RETROASSEMBLY_RUN_TIME_OIDC_CLIENT_SECRET: '',
+        RETROASSEMBLY_RUN_TIME_OIDC_ISSUER: '',
+        RETROASSEMBLY_RUN_TIME_SHARED_BIOS_DIRECTORY: '',
+        RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY: 'true',
+        RETROASSEMBLY_RUN_TIME_SHARED_ROM_DIRECTORY: path.join(root, 'roms'),
+        RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED: esde ? 'false' : 'true',
+        RETROASSEMBLY_RUN_TIME_SHARED_ROM_SCAN_INTERVAL: '0',
+        RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY: path.join(dataDirectory, 'storage'),
+        RETROASSEMBLY_RUN_TIME_SUPABASE_ANON_KEY: '',
+        RETROASSEMBLY_RUN_TIME_SUPABASE_URL: '',
+      },
+      execArgv: [],
+      silent: true,
+    })
+    server.stdout?.on('data', (line) => {
+      logs += String(line)
+    })
+    server.stderr?.on('data', (line) => {
+      logs += String(line)
+    })
+    const origin = await waitForOrigin(server, providers)
+    await run(origin, providers)
+  } finally {
+    const started = server
+    if (started?.exitCode === null) {
+      await new Promise<void>(function stop(resolve) {
+        started.once('close', () => resolve())
+        started.kill()
+      })
+    }
+    if (logs) {
+      await test.info().attach('isolated-node-server', { body: logs, contentType: 'text/plain' })
+    }
+    await rm(root, { force: true, recursive: true })
+  }
+}
+
 for (const basePath of ['', '/fixtures/retro']) {
   test(`chooses and repairs a mounted title in the production UI at ${basePath || '/'}`, async ({ page }, testInfo) => {
     const root = path.resolve('node_modules/.cache', `metadata-browser-${randomUUID()}`)
     const romDirectory = path.join(root, 'roms', 'nes')
     const atariDirectory = path.join(root, 'roms', 'atari7800')
-    const dataDirectory = path.join(root, 'data')
     const fixtureFile = path.join(romDirectory, 'Unknown cartridge.nes')
     const atariFile = path.join(atariDirectory, 'Fixture cartridge.a78')
     await mkdir(romDirectory, { recursive: true })
     await mkdir(atariDirectory, { recursive: true })
-    await mkdir(dataDirectory)
     await writeFile(fixtureFile, 'Synthetic fixture; not an actual commercial game.')
     await writeFile(atariFile, 'Synthetic Atari 7800 fixture; not an actual commercial game.')
     const initialHash = hash(await readFile(fixtureFile))
     const atariHash = hash(await readFile(atariFile))
     const { mtimeMs } = await stat(fixtureFile)
     const initialAtariStat = await stat(atariFile)
-    let server: ChildProcess | undefined
-    let logs = ''
-    const providers: string[] = []
-    try {
-      const host = path.join(root, 'host.mjs')
-      await build({
-        bundle: true,
-        entryPoints: ['tests/e2e/fixtures/mounted-metadata-host.ts'],
-        format: 'esm',
-        outfile: host,
-        packages: 'external',
-        platform: 'node',
-      })
-      server = fork(host, {
-        env: {
-          ...process.env,
-          BASE_URL: basePath,
-          NODE_ENV: 'production',
-          RETROASSEMBLY_RUN_TIME_DATA_DIRECTORY: dataDirectory,
-          RETROASSEMBLY_RUN_TIME_ENABLE_SHARED_ROM_LIBRARY: 'true',
-          RETROASSEMBLY_RUN_TIME_MSLEUTH_FALLBACK_HOST: '',
-          RETROASSEMBLY_RUN_TIME_MSLEUTH_HOST: 'https://metadata.fixture.invalid',
-          RETROASSEMBLY_RUN_TIME_OIDC_CLIENT_ID: '',
-          RETROASSEMBLY_RUN_TIME_OIDC_CLIENT_SECRET: '',
-          RETROASSEMBLY_RUN_TIME_OIDC_ISSUER: '',
-          RETROASSEMBLY_RUN_TIME_SHARED_BIOS_DIRECTORY: '',
-          RETROASSEMBLY_RUN_TIME_SHARED_LIBRARY_ONLY: 'true',
-          RETROASSEMBLY_RUN_TIME_SHARED_ROM_DIRECTORY: path.join(root, 'roms'),
-          RETROASSEMBLY_RUN_TIME_SHARED_ROM_METADATA_ENABLED: 'true',
-          RETROASSEMBLY_RUN_TIME_SHARED_ROM_SCAN_INTERVAL: '0',
-          RETROASSEMBLY_RUN_TIME_STORAGE_DIRECTORY: path.join(dataDirectory, 'storage'),
-          RETROASSEMBLY_RUN_TIME_SUPABASE_ANON_KEY: '',
-          RETROASSEMBLY_RUN_TIME_SUPABASE_URL: '',
-        },
-        execArgv: [],
-        silent: true,
-      })
-      server.stdout?.on('data', (line) => {
-        logs += String(line)
-      })
-      server.stderr?.on('data', (line) => {
-        logs += String(line)
-      })
-      const origin = await waitForOrigin(server, providers)
+    await withMetadataHost({ basePath, root }, async (origin, providers) => {
       const appUrl = appAddress(origin, basePath)
       const externalProviderRequests: string[] = []
       const legacyArtworkRequests: string[] = []
@@ -345,18 +377,126 @@ for (const basePath of ['', '/fixtures/retro']) {
       expect(hash(await readFile(fixtureFile))).toBe(initialHash)
       const final = await stat(fixtureFile)
       expect(final.mtimeMs).toBe(mtimeMs)
-    } finally {
-      const started = server
-      if (started?.exitCode === null) {
-        await new Promise<void>(function stop(resolve) {
-          started.once('close', () => resolve())
-          started.kill()
+    })
+  })
+
+  test(`renders offline ES-DE metadata and read-only media at ${basePath || '/'}`, async ({ page }, testInfo) => {
+    const root = path.resolve('node_modules/.cache', `esde-browser-${randomUUID()}`)
+    await page.setViewportSize({ height: 960, width: 1536 })
+    await page.setContent('<h1>Signal Relay</h1><p>Match the lights to guide the beacon home.</p>')
+    await writeSyntheticEsde(root, await page.pdf())
+    await withMetadataHost({ basePath, esde: true, root }, async (origin, providers) => {
+      const appUrl = appAddress(origin, basePath)
+      const externalProviders: string[] = []
+      await page.route('**/*', (route) => {
+        const url = new URL(route.request().url())
+        if (url.origin === origin) {
+          return route.continue()
+        }
+        if (/libretro|youtube|metadata\.fixture\.invalid/iu.test(url.href)) {
+          externalProviders.push(url.href)
+        }
+        return route.abort()
+      })
+      const registered = await page.request.post(appUrl('/api/v1/auth/register'), {
+        form: { password: `fixture-only-${randomUUID()}`, username: 'esde-test' },
+      })
+      expect(registered.status(), await registered.text()).toBe(200)
+      const response = await page.request.get(appUrl('/api/v1/roms'))
+      expect(await response.text()).not.toContain(root)
+      const { roms } = z.object({ roms: z.array(esdeRom) }).parse(await response.json())
+
+      function filePath(id: string) {
+        return `${basePath}/api/v1/files/${encodeURIComponent(id)}`
+      }
+
+      function findGame(stem: string) {
+        const fileName = `${stem}.adz`
+        const rom = roms.find((item) => item.fileName === fileName)
+        if (!rom) {
+          throw new Error(`Missing mounted fixture ${fileName}`)
+        }
+        const files = Object.fromEntries(
+          rom.mountedSource.esde.media.map(({ fileId, kind }) => [kind, filePath(fileId)]),
+        )
+        const card = page.locator('main .game-entry').and(page.getByTitle(fileName, { exact: true }))
+        return { card, files, id: rom.id }
+      }
+
+      await page.goto(appUrl('/library/platform/amiga'))
+      for (const { images, stem } of esdeGames) {
+        const { card, files } = findGame(stem)
+        const [preferred] = images
+        const image = card.locator(`img[src="${files[preferred]}"]`)
+        await expect(image).toHaveJSProperty('naturalWidth', preferred === 'screenshots' ? 128 : 96)
+      }
+      const { card, files, id } = findGame(esdeGames[0].stem)
+      await expect(card.getByText('Signal Relay', { exact: true })).toBeVisible()
+      await card.click()
+      await expect(page.getByRole('heading', { name: 'Signal Relay' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Find match' })).toBeDisabled()
+      for (const text of ['Match the lights & guide the beacon home.', 'Signal Lab', 'Beacon Works', 'Puzzle', '2']) {
+        await expect(page.getByText(text, { exact: true })).toBeVisible()
+      }
+      await expect(page.getByText('07/23/1989')).toBeVisible()
+      await expect(page.locator(`a[href="${files.covers}"] img`)).toHaveJSProperty('naturalWidth', 96)
+      await expect(page.locator(`button img[src="${files.covers}"]`)).toHaveCount(0)
+      await expect(page.locator(`button img[src="${files.screenshots}"]`)).toHaveJSProperty('naturalWidth', 128)
+      await expect(page.locator(`button video[src="${files.videos}"]`)).toHaveJSProperty('videoWidth', 96)
+      const openManual = page.getByRole('button', { name: 'Open PDF' })
+      await expect(openManual).toBeVisible()
+      const screenshot = await page.screenshot({
+        animations: 'disabled',
+        path: basePath ? undefined : process.env.RETROASSEMBLY_MOUNTED_ESDE_SCREENSHOT,
+      })
+      await testInfo.attach('mounted-esde-offline', { body: screenshot, contentType: 'image/png' })
+
+      const manual = page.waitForResponse(`${origin}${files.manuals}`)
+      await openManual.click()
+      const manualResponse = await manual
+      expect(manualResponse.headers()['content-type']).toBe('application/pdf')
+      const viewer = page.getByTitle('PDF viewer')
+      await expect(viewer).toHaveAttribute('src', files.manuals)
+      await expect(viewer).toBeInViewport()
+      await page.getByRole('button', { exact: true, name: 'Close' }).click()
+      await expect(viewer).toHaveCount(0)
+      await page.getByRole('button', { name: 'Open video' }).click()
+      const player = page.locator(`video[controls][src="${files.videos}"]`)
+      await expect(player).toBeInViewport()
+      await expect(player).toHaveJSProperty('videoWidth', 96)
+
+      async function upload(kind: 'boxart' | 'thumbnail') {
+        const result = await page.request.post(appUrl(`/api/v1/roms/${id}/${kind}`), {
+          multipart: { file: { buffer: syntheticCover(2), mimeType: 'image/png', name: 'personal.png' } },
         })
+        expect(result.status(), await result.text()).toBe(200)
+        return filePath(
+          z
+            .string()
+            .regex(/^attachments\//u)
+            .parse(await result.json()),
+        )
       }
-      if (logs) {
-        await testInfo.attach('isolated-node-server', { body: logs, contentType: 'text/plain' })
-      }
-      await rm(root, { force: true, recursive: true })
-    }
+
+      const thumbnail = await upload('thumbnail')
+      await page.reload()
+      await expect(page.locator(`button img[src="${thumbnail}"]`)).toHaveJSProperty('naturalWidth', 96)
+      await page.getByRole('button', { name: 'Edit media' }).first().click()
+      const editor = page.getByRole('dialog', { name: 'Signal Relay' })
+      await expect(editor.getByRole('button', { name: 'Delete' })).toHaveCount(1)
+      await expect(editor.locator(`img[src="${thumbnail}"]`)).toBeVisible()
+      await editor.getByTitle('Reset to defaults').click()
+      const fallback = `a[href="${basePath}/assets/amiga-check.svg"] img`
+      await expect(editor.locator(fallback)).toBeVisible()
+      await page.reload()
+      await expect(page.locator(fallback)).toBeVisible()
+      await expect(page.locator(`img[src="${files.covers}"]`)).toHaveCount(0)
+      await expect(page.locator(`button img[src="${files.screenshots}"]`)).toBeVisible()
+      const custom = await upload('boxart')
+      await page.reload()
+      await expect(page.locator(`a[href="${custom}"] img`)).toHaveJSProperty('naturalWidth', 96)
+      expect(providers).toEqual([])
+      expect(externalProviders).toEqual([])
+    })
   })
 }

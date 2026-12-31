@@ -28,7 +28,8 @@
     "better-sqlite3": "13.0.3",
     "hono": "4.13.13",
     "libretrodb": "1.0.0",
-    "openid-client": "6.8.8"
+    "openid-client": "6.8.8",
+    "saxes": "6.0.0"
   },
   "devDependencies": {
     "@arianrhodsandlot/vite-plus-config": "1.3.3",

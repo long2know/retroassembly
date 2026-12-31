@@ -4,6 +4,7 @@ import { getContext } from 'hono/context-storage'
 import { HTTPException } from 'hono/http-exception'
 import { gameCollectionRomTable, gameCollectionTable, romTable, statusEnum } from '#@/databases/schema.ts'
 import { getVisibleRomCondition, requireRom } from '#@/utils/server/rom-access.ts'
+import { getDisplayedRomFields } from '#@/utils/server/rom-fields.ts'
 
 const collectionFields = { id: gameCollectionTable.id, name: gameCollectionTable.name }
 const pageSize = 100
@@ -71,13 +72,13 @@ export async function getCollectionGames(collectionId: string, requestedPage: nu
     .where(inCollection)
   const pages = Math.ceil(total / pageSize)
   const current = Math.min(requestedPage, pages || 1)
-  const roms = await library
+  const rows = await library
     .select({
       fileName: romTable.fileName,
       gameBoxartFileIds: romTable.gameBoxartFileIds,
-      gameName: romTable.gameName,
+      gameName: getDisplayedRomFields().gameName,
       id: romTable.id,
-      mountedSource: sql<boolean>`${romTable.mountedSource} IS NOT NULL`.mapWith(Boolean),
+      mountedSource: romTable.mountedSource,
       platform: romTable.platform,
       rawGameMetadata: romTable.rawGameMetadata,
     })
@@ -88,10 +89,14 @@ export async function getCollectionGames(collectionId: string, requestedPage: nu
     .limit(pageSize)
     .offset((current - 1) * pageSize)
 
-  for (const rom of roms) {
+  const roms = rows.map(({ mountedSource, ...rom }) => {
     const libretro = rom.rawGameMetadata?.libretro
-    rom.rawGameMetadata = { libretro: { name: libretro?.name, platform: libretro?.platform } }
-  }
+    const media = mountedSource?.esde?.media
+    return Object.assign(rom, {
+      mountedSource: media ? { artwork: mountedSource.artwork, esde: { media } } : Boolean(mountedSource),
+      rawGameMetadata: { libretro: { name: libretro?.name, platform: libretro?.platform } },
+    })
+  })
   return { collection, pagination: { current, pages, size: pageSize, total }, roms }
 }
 

@@ -1,7 +1,9 @@
 import { and, eq } from 'drizzle-orm'
 import { getContext } from 'hono/context-storage'
+import { HTTPException } from 'hono/http-exception'
 import { DateTime } from 'luxon'
 import {
+  esdeFilePrefix,
   getMountedManualMetadataFields,
   mountedMetadataFields,
   type MountedSource,
@@ -9,6 +11,7 @@ import {
 import { romTable, statusEnum } from '#@/databases/schema.ts'
 import { MountedRepairError } from '#@/utils/server/mounted-library-runtime.ts'
 import { requireEditableRom } from '#@/utils/server/rom-access.ts'
+import { getDisplayedRomFields } from '#@/utils/server/rom-fields.ts'
 
 interface RomUpdate {
   gameBoxartFileIds?: null | string
@@ -24,6 +27,9 @@ interface RomUpdate {
 }
 
 function sameMetadataValue(previous: Date | number | string | null, submitted: Date | number | string | null) {
+  if (typeof previous === 'string' && typeof submitted === 'string') {
+    return previous.replaceAll(/\r\n?/gu, '\n') === submitted.replaceAll(/\r\n?/gu, '\n')
+  }
   if (previous instanceof Date && submitted instanceof Date) {
     return DateTime.fromJSDate(previous, { zone: 'utc' }).hasSame(
       DateTime.fromJSDate(submitted, { zone: 'utc' }),
@@ -64,7 +70,13 @@ export async function updateRom(rom: RomUpdate) {
   const { library } = db
 
   const { id } = rom
-  const existingRom = await requireEditableRom(id)
+  const fields = getDisplayedRomFields()
+  const existingRom = await requireEditableRom(id, fields)
+  for (const ids of [rom.gameBoxartFileIds, rom.gameThumbnailFileIds]) {
+    if (ids?.split(',').some((fileId) => fileId.trim().startsWith(esdeFilePrefix))) {
+      throw new HTTPException(400, { message: 'Mounted ES-DE media cannot be attached or edited' })
+    }
+  }
   const source = existingRom.mountedSource
   const changes = source ? mountedEdits(rom, existingRom, source) : rom
   if (!changes) {
@@ -84,7 +96,7 @@ export async function updateRom(rom: RomUpdate) {
           )
         : eq(romTable.id, id),
     )
-    .returning()
+    .returning(fields)
 
   if (!updatedRom) {
     throw new MountedRepairError('metadata-stale')

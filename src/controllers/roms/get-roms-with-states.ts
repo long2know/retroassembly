@@ -2,6 +2,7 @@ import { and, count, countDistinct, desc, eq, gte, inArray, max } from 'drizzle-
 import { getContext } from 'hono/context-storage'
 import { favoriteTable, romTable, stateTable, statusEnum } from '#@/databases/schema.ts'
 import { getRomAccessCondition } from '#@/utils/server/rom-access.ts'
+import { getDisplayedRomFields } from '#@/utils/server/rom-fields.ts'
 
 export async function getRomsWithStates({ page = 1, pageSize = 20 } = {}) {
   const { currentUser, db, preference } = getContext().var
@@ -20,7 +21,7 @@ export async function getRomsWithStates({ page = 1, pageSize = 20 } = {}) {
       fileId: romTable.fileId,
       fileName: romTable.fileName,
       gameBoxartFileIds: romTable.gameBoxartFileIds,
-      gameName: romTable.gameName,
+      gameName: getDisplayedRomFields().gameName,
       id: romTable.id,
       isFavorite: favoriteTable.id,
       launchboxGameId: romTable.launchboxGameId,
